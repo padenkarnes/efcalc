@@ -454,7 +454,7 @@ function render() {
   if (v.stage === 'ready') {
     $('scrub').max = v.img.frames.length - 1;
     updateFrameLabel();
-    $('bPlay').textContent = S.playTimer ? '❚❚' : '▶';
+    $('bPlay').textContent = S.playTimer ? '❚❚ Pause' : '▶ Play';
     $('cEd').textContent = v.ed === null ? 'ED –' : `ED: frame ${v.ed + 1}`;
     $('cEs').textContent = v.es === null ? 'ES –' : `ES: frame ${v.es + 1}`;
     $('traceStart').hidden = S.mode === 'trace';

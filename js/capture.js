@@ -76,10 +76,29 @@ export async function captureFrames(video, { maxSeconds = 6, maxW = 640, live = 
     await seeked;
   }
 
-  if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
+  if (live) {
+    // Live camera: time by the wall clock. Safari's mediaTime for a camera stream does not advance.
+    if (video.paused) await video.play().catch(() => {});
+    await new Promise(resolve => {
+      let done = false, lastPresented = null;
+      const finish = () => { if (!done) { done = true; resolve(); } };
+      const safety = setTimeout(finish, (maxSeconds + 3) * 1000);      // never hang
+      const useRvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+      const step = (now, meta) => {
+        if (done) return;
+        if (meta && lastPresented !== null && meta.presentedFrames - lastPresented > 1) missed += meta.presentedFrames - lastPresented - 1;
+        if (meta) lastPresented = meta.presentedFrames;
+        if (video.readyState >= 2 && grab(performance.now() / 1000)) { clearTimeout(safety); return finish(); }
+        useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(() => step());
+      };
+      useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(() => step());
+    });
+    if (!frames.length) throw new Error('No frames came from the camera. Try again, or film with the Camera app and use Import clip.');
+  } else if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
     await new Promise(resolve => {
       let done = false;
-      const finish = () => { if (done) return; done = true; if (!live) video.pause(); resolve(); };
+      const finish = () => { if (done) return; done = true; video.pause(); resolve(); };
+      setTimeout(finish, (maxSeconds / 0.5 + 4) * 1000);              // never hang
       let lastPresented = null;
       const cb = (now, meta) => {
         if (done) return;
@@ -90,7 +109,7 @@ export async function captureFrames(video, { maxSeconds = 6, maxW = 640, live = 
       };
       video.onended = finish;
       video.requestVideoFrameCallback(cb);
-      if (!live) { video.playbackRate = 0.5; video.play().catch(finish); }
+      video.playbackRate = 0.5; video.play().catch(finish);
     });
   } else if (!live) {
     // Fallback: step through the file by seeking at 60 steps per second.
@@ -100,8 +119,6 @@ export async function captureFrames(video, { maxSeconds = 6, maxW = 640, live = 
       await new Promise(r => { video.onseeked = r; });
       if (grab(t)) break;
     }
-  } else {
-    throw new Error('This browser cannot capture live frames');
   }
 
   const dur = times.length > 1 ? times[times.length - 1] : 0;
