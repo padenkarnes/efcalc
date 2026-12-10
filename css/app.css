@@ -7,6 +7,10 @@
 [hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; touch-action: pan-x pan-y; }
 body, button, label, select, input, summary { touch-action: manipulation; } /* no double-tap zoom */
+/* No text selection or long-press callout: a stray highlight on iPhone swallows taps */
+body { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+input, textarea { -webkit-user-select: text; user-select: text; }
+.tracelbl { margin: 0; font-weight: 600; color: var(--acc); }
 body {
   margin: 0; background: var(--bg); color: var(--ink);
   font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -35,8 +39,11 @@ input[type=number] { width: 5.5em; }
 .empty p { margin: 4px 0; max-width: 60ch; }
 .empty b { color: var(--ink); }
 .busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.6); font-weight: 600; }
-.hint { min-height: 1.4em; margin: 8px 2px; color: var(--acc); font-size: 15px; }
-.timeline { display: block; width: 100%; height: 44px; background: var(--panel); border-radius: 8px; touch-action: none; }
+/* Fixed 3-line box so changing instructions never shift the image */
+.hint { height: 4.35em; overflow-y: auto; margin: 0 2px 8px; color: var(--acc); font-size: 15px; line-height: 1.45; display: flex; align-items: flex-end; }
+.zoomreset { position: absolute; right: 8px; bottom: 8px; min-height: 36px; padding: 0 12px; border-radius: 18px;
+  border: 1px solid var(--acc); background: rgba(11,15,18,.8); color: var(--acc); font-size: 14px; }
+.timeline { margin-top: 8px; display: block; width: 100%; height: 44px; background: var(--panel); border-radius: 8px; touch-action: none; }
 
 .panel { margin-top: 10px; }
 .group { display: flex; flex-wrap: wrap; gap: 8px; }
