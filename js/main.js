@@ -513,6 +513,17 @@ window.EFCALC = {
   },
 };
 
+// No page zoom: iOS Safari ignores user-scalable=no, so block pinch gestures directly.
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', e => { if (e.touches.length > 1 || (e.scale && e.scale !== 1)) e.preventDefault(); }, { passive: false });
+let lastTouchEnd = 0;
+document.addEventListener('touchend', e => {
+  const now = Date.now();
+  // Controls are protected by touch-action: manipulation, so fast repeat taps (frame stepping) still work.
+  if (now - lastTouchEnd < 300 && !e.target.closest('button, input, select, textarea, label, summary, canvas')) e.preventDefault();
+  lastTouchEnd = now;
+}, { passive: false });
+
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 hint(`Load a ${VIEWS[S.view].label} clip (${VIEWS[S.view].angle}).`);
 render(); renderLog();
