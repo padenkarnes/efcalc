@@ -22,7 +22,7 @@ const store = {
 const S = {
   view: 'me4c', sex: store.get('sex', ''), v: { me4c: blank(), me2c: blank(), tg: blank() },
   mode: 'view', which: 'ed', drag: null, pointer: null, showMotion: false, calibPts: [], roi: null,
-  estimate: '', revealed: false, playTimer: null,
+  estimate: '', revealed: false, playTimer: null, undo: [],
 };
 const V = () => S.v[S.view];
 
@@ -197,9 +197,40 @@ const pinchState = () => {
   const [a, b] = [...touches.values()];
   return { mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, dist: Math.hypot(a.x - b.x, a.y - b.y) };
 };
+// Starting outline for ME views: half-ellipse from hinge A through the apex to hinge B, slightly
+// fuller mid-cavity like a real LV. n dots, hinges first and last (the order the geometry expects).
+function initialOutline(A, B, apex, n = 15) {
+  const M = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+  const u = { x: (B.x - A.x) / 2, y: (B.y - A.y) / 2 };          // half annulus, M → B
+  const w = { x: apex.x - M.x, y: apex.y - M.y };                // M → apex
+  const out = [];
+  for (let k = 0; k < n; k++) {
+    const th = Math.PI * (1 - k / (n - 1));                       // π at A … 0 at B
+    const c = Math.cos(th) * (1 + 0.12 * Math.sin(th)), s = Math.sin(th);
+    out.push(clampImg({ x: M.x + c * u.x + s * w.x, y: M.y + c * u.y + s * w.y }));
+  }
+  out[0] = { ...A }; out[n - 1] = { ...B }; out[(n - 1) / 2] = { ...apex };
+  return out;
+}
+// Index of the outline segment closest to p (within px screen pixels), or -1.
+function segDist(a, b, p) {
+  const dx = b.x - a.x, dy = b.y - a.y, L = dx * dx + dy * dy || 1;
+  const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / L));
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+function nearSegment(pts, p, px, closed) {
+  let best = -1, bd = px / (fit.s * Z.k);
+  const m = closed ? pts.length : pts.length - 1;
+  for (let i = 0; i < m; i++) {
+    const d = segDist(pts[i], pts[(i + 1) % pts.length], p);
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
+
 function cancelDrag() {
   const d = S.drag, v = V();
-  if (d && d.kind === 'pt' && d.orig) v.tr[S.which][d.i] = d.orig;   // put a moved point back
+  if (d && d.kind === 'pt' && d.snap) v.tr[S.which] = JSON.parse(d.snap);   // undo the move / inserted dot
   if (d && d.kind === 'quad' && d.orig) v.quad[d.i] = d.orig;
   if (d && d.kind === 'roi') S.roi = null;
   S.drag = null; S.pointer = null;
@@ -217,8 +248,20 @@ cv.addEventListener('pointerdown', e => {
     if (i >= 0) S.drag = { kind: 'quad', i, orig: { ...v.quad[i] } };
     else if (Z.k > 1) S.drag = { kind: 'pan', last: toCss(e) };
   } else if (S.mode === 'trace') {
-    const pts = v.tr[S.which], i = near(pts, p, 26);
-    S.drag = i >= 0 ? { kind: 'pt', i, moved: false, orig: { ...pts[i] } } : { kind: 'add', start: p, moved: false };
+    const pts = v.tr[S.which], long = VIEWS[S.view].kind === 'long', snap = JSON.stringify(pts);
+    const px = fit.s * Z.k, i = near(pts, p, 26);
+    const seg = pts.length >= 3 ? nearSegment(pts, p, 22, !long) : -1;
+    const dDot = i >= 0 ? Math.hypot(pts[i].x - p.x, pts[i].y - p.y) * px : Infinity;
+    const dSeg = seg >= 0 ? segDist(pts[seg], pts[(seg + 1) % pts.length], p) * px : Infinity;
+    if (i >= 0 && dDot <= dSeg + 10) S.drag = { kind: 'pt', i, moved: false, snap };   // finger is on a dot
+    else {
+      if (seg >= 0) {                                   // grab the line: add a dot there and drag it
+        pts.splice(seg + 1, 0, clampImg(p));
+        S.drag = { kind: 'pt', i: seg + 1, moved: true, snap }; S.revealed = false;
+      } else if (long && pts.length >= 3) {
+        S.drag = Z.k > 1 ? { kind: 'pan', last: toCss(e) } : null;   // outline exists: off-line touches don't add dots
+      } else S.drag = { kind: 'add', start: p, moved: false };
+    }
   } else if (S.mode === 'roi') {
     S.roi = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }; S.drag = { kind: 'roi' };
   } else if (S.mode === 'calib') {
@@ -255,7 +298,15 @@ function endPointer(e, cancelled) {
   const v = V(), d = S.drag;
   S.drag = null; S.pointer = null;
   if (!d || cancelled) return draw();
-  if (d.kind === 'add' && !d.moved) { v.tr[S.which].push(clampImg(toImg(e))); S.revealed = false; updateTraceHint(); }
+  if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); updateTraceHint(); }
+  if (d.kind === 'add' && !d.moved) {
+    const pts = v.tr[S.which];
+    S.undo.push(JSON.stringify(pts));
+    pts.push(clampImg(toImg(e))); S.revealed = false;
+    // ME views: hinge, hinge, apex → draw a full editable LV outline through them
+    if (VIEWS[S.view].kind === 'long' && pts.length === 3) v.tr[S.which] = initialOutline(pts[0], pts[1], pts[2]);
+    updateTraceHint();
+  }
   if (d.kind === 'calib' && !d.moved && S.calibPts.length < 2) {
     S.calibPts.push(clampImg(toImg(e)));
     if (S.calibPts.length === 2) { $('calibRow').hidden = false; hint('Enter the distance between the two points.'); }
@@ -324,17 +375,19 @@ function startTrace(which) {
     render(); return;
   }
   v.cur = v[which];
-  S.mode = 'trace'; S.which = which;
+  S.mode = 'trace'; S.which = which; S.undo = [];
   updateTraceHint(); render();
 }
 function updateTraceHint() {
   const v = V(), n = v.tr[S.which].length, ph = S.which.toUpperCase();
   if (VIEWS[S.view].kind === 'long') {
-    hint(n === 0 ? `${ph}: tap one mitral annulus hinge point first.`
-      : n < 3 ? `${ph}: keep tapping along the endocardium toward the apex (trabeculae inside the cavity).`
-      : `${ph}: continue around the apex and finish ON the other hinge point, then Done. Drag any dot to adjust.`);
+    hint(n === 0 ? `${ph} · step 1 of 3: tap one mitral annulus hinge point.`
+      : n === 1 ? `${ph} · step 2 of 3: tap the other hinge point, across the annulus.`
+      : n === 2 ? `${ph} · step 3 of 3: tap the endocardium at the apex.`
+      : `${ph}: drag the dots onto the endocardium (trabeculae inside). Drag anywhere on the line to add a dot and stretch it. Pinch to zoom. Then Done.`);
   } else {
-    hint(n < 3 ? `${ph}: tap around the endocardial border, papillary muscles inside the cavity.` : `${ph}: keep going around, then Done. Drag any dot to adjust.`);
+    hint(n < 3 ? `${ph}: tap around the endocardial border, papillary muscles inside the cavity.`
+      : `${ph}: keep tapping around, or drag the line or dots to adjust. Then Done.`);
   }
 }
 
@@ -544,8 +597,11 @@ $('cEd').onclick = () => { const v = V(); if (v.ed !== null) setFrame(v.ed); };
 $('cEs').onclick = () => { const v = V(); if (v.es !== null) setFrame(v.es); };
 $('bTraceEd').onclick = () => startTrace('ed');
 $('bTraceEs').onclick = () => startTrace('es');
-$('bUndo').onclick = () => { V().tr[S.which].pop(); S.revealed = false; updateTraceHint(); render(); };
-$('bClear').onclick = () => { V().tr[S.which] = []; S.revealed = false; updateTraceHint(); render(); };
+$('bUndo').onclick = () => {
+  if (S.undo.length) V().tr[S.which] = JSON.parse(S.undo.pop());
+  S.revealed = false; updateTraceHint(); render();
+};
+$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; S.revealed = false; updateTraceHint(); render(); };
 $('bDone').onclick = () => {
   const v = V(), n = v.tr[S.which].length;
   if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
