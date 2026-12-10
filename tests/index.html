@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>EF Calc math tests</title>
+<style>body{font:15px/1.5 system-ui;background:#0b0f12;color:#e6ecef;padding:16px}.ok{color:#3fd68a}.bad{color:#ff7a6b}td{padding:3px 10px;border-bottom:1px solid #24313a}</style>
+</head><body><h1>EF Calc math tests</h1><p id="sum">Running…</p><table id="t"></table>
+<script type="module">
+import * as G from '../js/geometry.js';
+import { homography, applyH, warpGray } from '../js/warp.js';
+import { DEMO, DEMO_TRUTH, demoTrace } from '../js/synth.js';
+
+const rows = [];
+const check = (name, got, want, tol) => rows.push({ name, got, want, ok: Math.abs(got - want) <= tol, tol });
+
+// Half prolate ellipsoid, semi-axes a (4C), b (2C), length L: V = 2/3 pi a b L.
+const half = (r, L, n = 40) => Array.from({ length: n + 1 }, (_, i) => { const t = Math.PI * i / n; return { x: 200 + r * Math.cos(t), y: 50 + L * Math.sin(t) }; });
+const a = 70, b = 60, L = 200, exact = (2 / 3) * Math.PI * a * b * L;
+const p4 = G.longAxisProfile(half(a, L)), p2 = G.longAxisProfile(half(b, L));
+check('Long axis length = L', p4.L, L, 0.5);
+check('Biplane disk volume vs exact ellipsoid (% error)', (G.biplaneVolume(p4, p2) / exact - 1) * 100, 0, 1.0);
+check('Single-plane volume vs exact (% error)', (G.singlePlaneVolume(p4) / ((2 / 3) * Math.PI * a * a * L) - 1) * 100, 0, 1.0);
+
+// Longer-L rule: shorten the 2C length; volume must use the 4C length.
+const p2s = G.longAxisProfile(half(b, 180));
+const vLong = G.biplaneVolume(p4, p2s), hUsed = 200 / 20;
+let sum = 0; for (let i = 0; i < 20; i++) sum += p4.diam[i] * p2s.diam[i];
+check('Biplane uses the longer L (h = Lmax/20)', vLong, Math.PI / 4 * hUsed * sum, 1e-6);
+
+// Calibration scales volume by k^3 and leaves EF unchanged.
+check('Volume scales with k^3', G.biplaneVolume(p4, p2, 0.05, 0.05) / G.biplaneVolume(p4, p2), 0.05 ** 3, 1e-9);
+
+// Demo traces reproduce the demo's known EF and FAC.
+const pr = (v, w) => G.longAxisProfile(demoTrace(v, w));
+const ef = G.ejectionFraction(G.biplaneVolume(pr('me4c', 'ed'), pr('me2c', 'ed')), G.biplaneVolume(pr('me4c', 'es'), pr('me2c', 'es')));
+check('Demo biplane EF vs truth (points)', ef, DEMO_TRUTH.ef, 1.0);
+const fac = G.fractionalAreaChange(G.shortAxisProfile(demoTrace('tg', 'ed')).area, G.shortAxisProfile(demoTrace('tg', 'es')).area);
+check('Demo FAC vs truth (points)', fac, DEMO_TRUTH.fac, 1.0);
+
+// Circle area via closed spline.
+const circ = Array.from({ length: 16 }, (_, i) => ({ x: 100 + 50 * Math.cos(i / 16 * 2 * Math.PI), y: 100 + 50 * Math.sin(i / 16 * 2 * Math.PI) }));
+check('Closed-spline circle area (% error)', (G.shortAxisProfile(circ).area / (Math.PI * 2500) - 1) * 100, 0, 1.0);
+
+// EF categories (Lang 2015 Table 4).
+const cats = [[60, 'male', 'Normal'], [52, 'male', 'Normal'], [51, 'male', 'Mildly abnormal'], [53, 'female', 'Mildly abnormal'], [54, 'female', 'Normal'], [35, 'female', 'Moderately abnormal'], [29, 'male', 'Severely abnormal'], [75, 'female', 'Above normal range']];
+cats.forEach(([e, s, want]) => rows.push({ name: `Category ${e}% ${s}`, got: G.efCategory(e, s), want, ok: G.efCategory(e, s) === want }));
+
+// Homography round trip and identity warp.
+const src = [{ x: 10, y: 20 }, { x: 300, y: 5 }, { x: 320, y: 240 }, { x: 0, y: 260 }], dst = [{ x: 0, y: 0 }, { x: 99, y: 0 }, { x: 99, y: 99 }, { x: 0, y: 99 }];
+const H = homography(src, dst), m = applyH(H, 300, 5);
+check('Homography maps corner exactly (x)', m.x, 99, 1e-6);
+const img = new Uint8Array(50 * 50).map((_, i) => i % 251);
+const id = warpGray(img, 50, 50, [1, 0, 0, 0, 1, 0, 0, 0, 1], 49, 49);
+check('Identity warp preserves pixels', id[10 * 49 + 10], img[10 * 50 + 10], 0);
+
+const t = document.getElementById('t');
+t.innerHTML = '<tr><th>Test</th><th>Got</th><th>Expected</th><th></th></tr>' + rows.map(r =>
+  `<tr><td>${r.name}</td><td>${typeof r.got === 'number' ? r.got.toFixed(4) : r.got}</td><td>${typeof r.want === 'number' ? r.want.toFixed(4) + (r.tol !== undefined ? ' ± ' + r.tol : '') : r.want}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'PASS' : 'FAIL'}</td></tr>`).join('');
+const fails = rows.filter(r => !r.ok).length;
+document.getElementById('sum').innerHTML = fails ? `<span class="bad">${fails} of ${rows.length} failed</span>` : `<span class="ok">All ${rows.length} passed</span>`;
+window.TEST_RESULT = { total: rows.length, fails, rows };
+</script></body></html>
