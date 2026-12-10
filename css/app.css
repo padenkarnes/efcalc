@@ -49,6 +49,9 @@ input[type=number] { width: 5.5em; }
 .group { display: flex; flex-wrap: wrap; gap: 8px; }
 .group.col { flex-direction: column; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.transport { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; }
+.transport .btn { padding: 0 8px; font-size: 14.5px; white-space: nowrap; }
+.btn.play { min-width: 96px; border-color: var(--acc); color: var(--acc); font-weight: 600; }
 .scrub input[type=range] { flex: 1 1 140px; height: 44px; accent-color: var(--acc); }
 .btn { min-height: 44px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel);
   color: var(--ink); font-size: 15px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
