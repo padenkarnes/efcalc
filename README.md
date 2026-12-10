@@ -33,6 +33,8 @@ To update: upload the changed files again; the phone gets them the next time it 
 
 ## For development
 
+- Publish: `powershell -NoProfile -ExecutionPolicy Bypass -File tools/publish.ps1 -Message "What changed"`. It copies only `app/` into a local clone of the site repository and pushes it; the site updates in about a minute. Bump `CACHE` in `sw.js` with each app change so phones fetch the new files.
+
 - Run locally: `powershell -NoProfile -ExecutionPolicy Bypass -File tools/serve.ps1`, then open http://localhost:8765/.
 - Math tests: http://localhost:8765/tests/ (18 checks: disc volumes against an exact ellipsoid, the longer-L rule, calibration scaling, the demo truth, Lang EF bands, homography).
 - Files: `js/geometry.js` (all measurement math), `js/warp.js` (straightening), `js/capture.js` (video frames), `js/quality.js` (stats, ED/ES suggestion), `js/synth.js` (demo clips), `js/main.js` (UI).
