@@ -25,8 +25,10 @@
 
 <main>
   <section class="stage">
+    <p class="hint" id="hint"></p>
     <div class="wrap" id="wrap">
       <canvas id="cv" aria-label="Echo frame"></canvas>
+      <button class="zoomreset" id="bZoomReset" hidden aria-label="Reset image zoom">Reset zoom</button>
       <video id="vid" playsinline muted hidden></video>
       <div class="empty" id="emptyMsg">
         <p><b>Load a clip of this view.</b></p>
@@ -34,7 +36,6 @@
       </div>
       <div class="busy" id="busy" hidden><span id="busyText">Working…</span></div>
     </div>
-    <p class="hint" id="hint"></p>
     <canvas id="timeline" class="timeline" aria-label="Timeline"></canvas>
   </section>
 
