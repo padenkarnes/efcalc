@@ -1,0 +1,38 @@
+# EF Calc: Phase 1 web app
+
+A personal, educational Home Screen web app. You film the TEE monitor and get **biplane Simpson's EF** (ME 4C + ME 2C) and **TG SAX fractional area change**, from borders you trace yourself. All processing happens on the phone. Nothing is uploaded, and only numbers are kept (in the phone's browser storage). **Not for clinical decisions.**
+
+## Using it
+
+1. **Pick the view** tab: ME 4C, ME 2C or TG SAX. Each view takes its own clip.
+2. **Get video in.**
+   - **Import clip (recommended):** freeze the TEE and replay the cine loop. In the iPhone Camera app, set 60 fps, then long-press the image to lock exposure and focus (AE/AF Lock). Fill the frame without zooming, film 3–5 seconds, then use *Import clip*. The app reads up to the first 6 seconds.
+   - **Live camera:** records 4 seconds inside the app. It's quicker, but Safari gives little exposure control. The app lists what your phone allows.
+   - **Demo clip:** a synthetic heart with a known answer (EF 57.6%, FAC 59.3%), for practice and checking.
+3. **Straighten.** Drag the 4 green corners onto the corners of the ultrasound image (or the monitor), then *Straighten*. *Use whole frame* skips this step.
+4. **Pick frames.** Step with ◀ / ▶︎| or the slider, or tap the timeline. Use *Set ED here* and *Set ES here* (Lang 2015: ED = first frame after mitral closure or largest LV; ES = frame after aortic closure or smallest LV). *More tools → Suggest ED/ES* proposes frames from a box you drag over the LV. Make the box reach past the inner wall edges.
+5. **Trace.**
+   - **ME views:** tap one mitral annulus hinge, go along the endocardium around the apex, and finish on the other hinge. Keep trabeculae inside the cavity. The app closes the contour with a straight annular line, draws the long axis and the 20 discs, and uses the **longer** of the 4C and 2C lengths (Lang 2015).
+   - **TG SAX:** tap around the endocardium with the papillary muscles inside.
+   - Drag any dot to adjust; a magnifier appears while you drag. Use *Undo point* or *Clear* to fix mistakes.
+6. **Results.** Enter your own visual estimate first, then *Reveal*. Biplane EF needs both ME views. The EF category uses the Lang 2015 sex-specific bands, so set *Sex* at the top. FAC is shown as a number only; there are no guideline LV FAC bands.
+7. **Save this beat**, then repeat for more beats: 3 in sinus rhythm, at least 5 in AF. *This case* shows the mean and SD. *New case* starts a fresh average.
+
+**Volumes:** *More tools → Calibrate depth* means tapping two depth-scale marks a known distance apart. Volumes (mL) appear once both ME views are calibrated. EF itself doesn't need calibration, but uncalibrated biplane EF assumes both clips were filmed at the same zoom and depth.
+
+**Capture stats** (under *More tools*) show the distinct frames per second, frames the phone skipped, sharpness and glare. Below about 25 distinct fps, ED/ES timing gets coarse.
+
+## Putting it on your iPhone (free, GitHub Pages)
+
+1. On github.com, create a new repository (e.g., `efcalc`). It must be **Public** for free Pages hosting. The code contains no patient data.
+2. Click *uploading an existing file* and drag in **everything inside this `app` folder** (index.html, manifest.webmanifest, sw.js, and the css, js, icons and tests folders). Commit.
+3. Go to *Settings → Pages → Build and deployment*, choose *Deploy from a branch*, then *main* / *(root)*, and save. After a minute the site is live at `https://YOUR-USERNAME.github.io/efcalc/`.
+4. On the iPhone, open that address in **Safari**, tap *Share → Add to Home Screen*. It then opens full screen and works offline.
+
+To update: upload the changed files again; the phone gets them the next time it opens online.
+
+## For development
+
+- Run locally: `powershell -NoProfile -ExecutionPolicy Bypass -File tools/serve.ps1`, then open http://localhost:8765/.
+- Math tests: http://localhost:8765/tests/ (18 checks: disc volumes against an exact ellipsoid, the longer-L rule, calibration scaling, the demo truth, Lang EF bands, homography).
+- Files: `js/geometry.js` (all measurement math), `js/warp.js` (straightening), `js/capture.js` (video frames), `js/quality.js` (stats, ED/ES suggestion), `js/synth.js` (demo clips), `js/main.js` (UI).

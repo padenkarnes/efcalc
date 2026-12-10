@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>EF Calc</title>
+<meta name="description" content="Personal educational tool: measure LV ejection fraction (biplane Simpson's) and fractional area change from a filmed TEE monitor.">
+<meta name="theme-color" content="#0b0f12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="EF Calc">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">EF Calc <span class="tag">educational · not for clinical decisions</span></div>
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <label class="sex">Sex
+    <select id="sex"><option value="">Not set</option><option value="male">Male</option><option value="female">Female</option></select>
+  </label>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="wrap" id="wrap">
+      <canvas id="cv" aria-label="Echo frame"></canvas>
+      <video id="vid" playsinline muted hidden></video>
+      <div class="empty" id="emptyMsg">
+        <p><b>Load a clip of this view.</b></p>
+        <p>Best results: freeze the TEE and replay the cine loop. In the iPhone Camera app, set 60 fps, long-press the screen to lock exposure and focus (AE/AF Lock), fill the frame with the image without zooming, and film 3–5 seconds.</p>
+      </div>
+      <div class="busy" id="busy" hidden><span id="busyText">Working…</span></div>
+    </div>
+    <p class="hint" id="hint"></p>
+    <canvas id="timeline" class="timeline" aria-label="Timeline"></canvas>
+  </section>
+
+  <section class="panel">
+    <div class="group" id="gEmpty">
+      <label class="btn primary file">Import clip<input type="file" id="file" accept="video/*"></label>
+      <button class="btn" id="bCamera">Live camera</button>
+      <button class="btn ghost" id="bDemo">Demo clip</button>
+    </div>
+
+    <div class="group" id="gCamera" hidden>
+      <button class="btn primary" id="bRecord">Record 4 s</button>
+      <button class="btn" id="bCamCancel">Cancel</button>
+      <p class="small" id="camInfo"></p>
+    </div>
+
+    <div class="group" id="gQuad" hidden>
+      <button class="btn primary" id="bWarp">Straighten</button>
+      <button class="btn" id="bWhole">Use whole frame</button>
+      <button class="btn ghost" id="bRestart1">New clip</button>
+    </div>
+
+    <div class="group col" id="gReady" hidden>
+      <div class="row scrub">
+        <button class="btn icon" id="bPrev" aria-label="Previous frame">◀</button>
+        <button class="btn icon" id="bPlay" aria-label="Play or pause">▶</button>
+        <button class="btn icon" id="bNext" aria-label="Next frame">▶︎|</button>
+        <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame">
+      </div>
+      <p class="small" id="frameLbl"></p>
+      <div class="row">
+        <button class="btn ed" id="bSetEd">Set ED here</button>
+        <button class="btn es" id="bSetEs">Set ES here</button>
+        <button class="chip" id="cEd">ED –</button>
+        <button class="chip" id="cEs">ES –</button>
+      </div>
+      <div class="row" id="traceStart">
+        <button class="btn primary" id="bTraceEd">Trace ED</button>
+        <button class="btn primary" id="bTraceEs">Trace ES</button>
+      </div>
+      <div class="row" id="traceTools" hidden>
+        <button class="btn" id="bUndo">Undo point</button>
+        <button class="btn" id="bClear">Clear</button>
+        <button class="btn primary" id="bDone">Done</button>
+      </div>
+      <div class="row" id="calibRow" hidden>
+        <label class="small">cm between the two points <input type="number" id="calibCm" inputmode="decimal" step="0.1" min="0.1" value="1"></label>
+        <button class="btn primary" id="bCalibSet">Set</button>
+        <button class="btn" id="bCalibCancel">Cancel</button>
+      </div>
+      <details class="tools">
+        <summary>More tools</summary>
+        <div class="row">
+          <button class="btn" id="bSuggest">Suggest ED/ES</button>
+          <button class="btn" id="bCalib">Calibrate depth</button>
+          <button class="btn" id="bMotion">Show moving area</button>
+          <button class="btn" id="bCorners">Adjust corners</button>
+          <button class="btn ghost" id="bRestart2">New clip</button>
+        </div>
+        <p class="small" id="stats"></p>
+      </details>
+    </div>
+  </section>
+
+  <section class="results" id="results">
+    <h2>Results</h2>
+    <div id="resBody"><p class="small">Trace ED and ES in a view to see results.</p></div>
+  </section>
+
+  <section class="log">
+    <h2>This case</h2>
+    <div id="logBody"></div>
+    <div class="row">
+      <button class="btn" id="bNewCase">New case</button>
+      <button class="btn ghost" id="bClearLog">Clear log</button>
+    </div>
+    <p class="small">Guideline: average 3 beats in sinus rhythm, at least 5 in AF (Lang 2015). Save each beat here; only numbers are kept, on this phone.</p>
+  </section>
+</main>
+
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
