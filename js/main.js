@@ -29,7 +29,20 @@ const V = () => S.v[S.view];
 // ---------- canvas ----------
 const cv = $('cv'), ctx = cv.getContext('2d');
 const off = document.createElement('canvas'), offCtx = off.getContext('2d');
-let imgData = null, fit = { s: 1, w: 1, h: 1 };
+let imgData = null, fit = { s: 1, w: 1, h: 1, cw: 1, ch: 1 };
+// Image-only zoom: k = zoom (1–8), tx/ty = pan in CSS px. Only the picture zooms; the page stays put.
+const Z = { k: 1, tx: 0, ty: 0 };
+function clampZoom() {
+  Z.k = Math.max(1, Math.min(8, Z.k));
+  Z.tx = Math.min(0, Math.max(fit.cw - fit.cw * Z.k, Z.tx));
+  Z.ty = Math.min(0, Math.max(fit.ch - fit.ch * Z.k, Z.ty));
+}
+function resetZoom() { Z.k = 1; Z.tx = 0; Z.ty = 0; }
+function zoomAt(cx, cy, factor) {          // keep the point under (cx, cy) fixed
+  const k0 = Z.k; Z.k = Math.max(1, Math.min(8, Z.k * factor));
+  const f = Z.k / k0; Z.tx = cx - (cx - Z.tx) * f; Z.ty = cy - (cy - Z.ty) * f;
+  clampZoom();
+}
 
 function currentImage() {
   const v = V();
@@ -48,15 +61,19 @@ function draw() {
   if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
     cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr); cv.style.height = cssH + 'px';
   }
-  fit = { s, w: im.w, h: im.h };
+  fit = { s, w: im.w, h: im.h, cw: cssW, ch: cssH };
+  clampZoom();
+  $('bZoomReset').hidden = Z.k <= 1.01;
   if (off.width !== im.w || off.height !== im.h || !imgData) { off.width = im.w; off.height = im.h; imgData = offCtx.createImageData(im.w, im.h); }
   const d = imgData.data;
   for (let i = 0, j = 0; i < im.g.length; i++, j += 4) { const g = im.g[i]; d[j] = d[j + 1] = d[j + 2] = g; d[j + 3] = 255; }
   offCtx.putImageData(imgData, 0, 0);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(off, 0, 0, cssW, cssH);
-  const P = p => ({ x: p.x * s, y: p.y * s });
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, cssW, cssH);
+  ctx.drawImage(off, Z.tx, Z.ty, cssW * Z.k, cssH * Z.k);
+  const sk = s * Z.k;
+  const P = p => ({ x: p.x * sk + Z.tx, y: p.y * sk + Z.ty });
 
   if (v.stage === 'quad' && v.quad) {
     ctx.strokeStyle = '#3fd68a'; ctx.lineWidth = 2; ctx.beginPath();
@@ -65,7 +82,7 @@ function draw() {
     v.quad.forEach(p => dot(P(p), 11, 'rgba(63,214,138,.35)', '#3fd68a'));
   }
   if (v.stage === 'ready') {
-    if (S.showMotion && v.motion) drawMotion(v.motion, s);
+    if (S.showMotion && v.motion) drawMotion(v.motion, sk);
     for (const w of ['ed', 'es']) {
       const active = S.mode === 'trace' && S.which === w;
       if (active || v[w] === v.cur) drawTrace(v.tr[w], w, P, active);
@@ -73,11 +90,12 @@ function draw() {
     if (S.mode === 'calib') S.calibPts.forEach(p => dot(P(p), 7, '#fff', '#000'));
     if (S.mode === 'roi' && S.roi) {
       ctx.strokeStyle = '#fff'; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.5;
-      ctx.strokeRect(S.roi.x0 * s, S.roi.y0 * s, (S.roi.x1 - S.roi.x0) * s, (S.roi.y1 - S.roi.y0) * s);
+      const a = P({ x: S.roi.x0, y: S.roi.y0 });
+      ctx.strokeRect(a.x, a.y, (S.roi.x1 - S.roi.x0) * sk, (S.roi.y1 - S.roi.y0) * sk);
       ctx.setLineDash([]);
     }
   }
-  if (S.drag && S.pointer) drawLoupe(S.pointer, s, cssW);
+  if (S.drag && S.pointer && S.drag.kind !== 'pan') drawLoupe(S.pointer, sk, cssW);
   drawTimeline();
 }
 
@@ -117,15 +135,15 @@ function drawMotion(mm, s) {
   ctx.fillStyle = 'rgba(255,60,60,0.35)';
   let mx = 0; for (const x of mm.m) if (x > mx) mx = x;
   for (let y = 0; y < mm.mh; y++) for (let x = 0; x < mm.mw; x++) {
-    if (mm.m[y * mm.mw + x] > mx * 0.25) ctx.fillRect(x * mm.step * s, y * mm.step * s, mm.step * s + 0.5, mm.step * s + 0.5);
+    if (mm.m[y * mm.mw + x] > mx * 0.25) ctx.fillRect(x * mm.step * s + Z.tx, y * mm.step * s + Z.ty, mm.step * s + 0.5, mm.step * s + 0.5);
   }
 }
 
 function drawLoupe(p, s, cssW) {
-  const R = 60, Z = 3, cx = p.x * s < cssW / 2 ? cssW - R - 8 : R + 8, cy = R + 8;
+  const R = 60, M = 3, cx = p.x * s + Z.tx < cssW / 2 ? cssW - R - 8 : R + 8, cy = R + 8;
   ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
   ctx.fillStyle = '#000'; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
-  const sw = (2 * R) / (s * Z);
+  const sw = (2 * R) / (s * M);
   ctx.drawImage(off, p.x - sw / 2, p.y - sw / 2, sw, sw, cx - R, cy - R, 2 * R, 2 * R);
   ctx.restore();
   ctx.strokeStyle = '#3fd68a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
@@ -163,57 +181,99 @@ tl.addEventListener('pointerdown', e => {
 });
 
 // ---------- pointer on the image ----------
-const toImg = e => { const r = cv.getBoundingClientRect(); return { x: (e.clientX - r.left) / fit.s, y: (e.clientY - r.top) / fit.s }; };
+const toCss = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+const toImg = e => { const c = toCss(e); return { x: (c.x - Z.tx) / (fit.s * Z.k), y: (c.y - Z.ty) / (fit.s * Z.k) }; };
 const near = (pts, p, px) => {
-  let best = -1, bd = px / fit.s;
+  let best = -1, bd = px / (fit.s * Z.k);
   pts.forEach((q, i) => { const d = Math.hypot(q.x - p.x, q.y - p.y); if (d < bd) { bd = d; best = i; } });
   return best;
 };
 const clampImg = p => ({ x: Math.max(0, Math.min(fit.w - 1, p.x)), y: Math.max(0, Math.min(fit.h - 1, p.y)) });
 
+// Two fingers anywhere on the image = pinch-zoom + pan (cancels whatever one finger started).
+const touches = new Map();
+let pinch = null;
+const pinchState = () => {
+  const [a, b] = [...touches.values()];
+  return { mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, dist: Math.hypot(a.x - b.x, a.y - b.y) };
+};
+function cancelDrag() {
+  const d = S.drag, v = V();
+  if (d && d.kind === 'pt' && d.orig) v.tr[S.which][d.i] = d.orig;   // put a moved point back
+  if (d && d.kind === 'quad' && d.orig) v.quad[d.i] = d.orig;
+  if (d && d.kind === 'roi') S.roi = null;
+  S.drag = null; S.pointer = null;
+}
+
 cv.addEventListener('pointerdown', e => {
   stopPlay();
+  try { cv.setPointerCapture(e.pointerId); } catch { /* pointer already gone */ }
+  touches.set(e.pointerId, toCss(e));
+  if (touches.size === 2) { cancelDrag(); pinch = pinchState(); draw(); return; }
+  if (touches.size > 2 || pinch) return;
   const v = V(), p = toImg(e);
-  cv.setPointerCapture(e.pointerId);
   if (v.stage === 'quad') {
     const i = near(v.quad, p, 36);
-    if (i >= 0) S.drag = { kind: 'quad', i };
+    if (i >= 0) S.drag = { kind: 'quad', i, orig: { ...v.quad[i] } };
+    else if (Z.k > 1) S.drag = { kind: 'pan', last: toCss(e) };
   } else if (S.mode === 'trace') {
     const pts = v.tr[S.which], i = near(pts, p, 26);
-    S.drag = i >= 0 ? { kind: 'pt', i, moved: false } : { kind: 'add', start: p, moved: false };
+    S.drag = i >= 0 ? { kind: 'pt', i, moved: false, orig: { ...pts[i] } } : { kind: 'add', start: p, moved: false };
   } else if (S.mode === 'roi') {
     S.roi = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }; S.drag = { kind: 'roi' };
   } else if (S.mode === 'calib') {
-    if (S.calibPts.length < 2) S.calibPts.push(clampImg(p));
-    if (S.calibPts.length === 2) { $('calibRow').hidden = false; hint('Enter the distance between the two points.'); }
+    S.drag = { kind: 'calib', start: p, moved: false };
+  } else if (Z.k > 1) {
+    S.drag = { kind: 'pan', last: toCss(e) };
   }
   S.pointer = p; draw();
 });
 cv.addEventListener('pointermove', e => {
+  if (!touches.has(e.pointerId)) return;
+  touches.set(e.pointerId, toCss(e));
+  if (pinch && touches.size === 2) {
+    const now = pinchState();
+    Z.tx += now.mid.x - pinch.mid.x; Z.ty += now.mid.y - pinch.mid.y;   // pan with the fingers
+    if (pinch.dist > 10) zoomAt(now.mid.x, now.mid.y, now.dist / pinch.dist);
+    clampZoom(); pinch = now; draw(); return;
+  }
   if (!S.drag) return;
   const v = V(), p = clampImg(toImg(e));
   S.pointer = p;
-  if (S.drag.kind === 'quad') v.quad[S.drag.i] = p;
+  if (S.drag.kind === 'pan') {
+    const c = toCss(e); Z.tx += c.x - S.drag.last.x; Z.ty += c.y - S.drag.last.y; S.drag.last = c; clampZoom();
+  }
+  else if (S.drag.kind === 'quad') v.quad[S.drag.i] = p;
   else if (S.drag.kind === 'pt') { v.tr[S.which][S.drag.i] = p; S.drag.moved = true; S.revealed = false; }
-  else if (S.drag.kind === 'add') { if (Math.hypot(p.x - S.drag.start.x, p.y - S.drag.start.y) * fit.s > 8) S.drag.moved = true; }
+  else if (S.drag.kind === 'add' || S.drag.kind === 'calib') { if (Math.hypot(p.x - S.drag.start.x, p.y - S.drag.start.y) * fit.s * Z.k > 8) S.drag.moved = true; }
   else if (S.drag.kind === 'roi') { S.roi.x1 = p.x; S.roi.y1 = p.y; }
   draw();
 });
-cv.addEventListener('pointerup', e => {
+function endPointer(e, cancelled) {
+  touches.delete(e.pointerId);
+  if (pinch) { if (touches.size === 0) pinch = null; draw(); return; }   // finish the pinch quietly
   const v = V(), d = S.drag;
   S.drag = null; S.pointer = null;
-  if (!d) return draw();
+  if (!d || cancelled) return draw();
   if (d.kind === 'add' && !d.moved) { v.tr[S.which].push(clampImg(toImg(e))); S.revealed = false; updateTraceHint(); }
+  if (d.kind === 'calib' && !d.moved && S.calibPts.length < 2) {
+    S.calibPts.push(clampImg(toImg(e)));
+    if (S.calibPts.length === 2) { $('calibRow').hidden = false; hint('Enter the distance between the two points.'); }
+  }
   if (d.kind === 'roi') finishRoi();
   render();
-});
+}
+cv.addEventListener('pointerup', e => endPointer(e, false));
+cv.addEventListener('pointercancel', e => endPointer(e, true));
+// Mouse wheel / trackpad zoom (for testing on a computer).
+cv.addEventListener('wheel', e => { e.preventDefault(); const c = toCss(e); zoomAt(c.x, c.y, Math.exp(-e.deltaY * 0.002)); draw(); }, { passive: false });
 
 // ---------- flow ----------
 function hint(t) { $('hint').textContent = t || ''; }
 function busy(t) { $('busy').hidden = !t; $('busyText').textContent = t || ''; }
 
 async function afterCapture(raw) {
-  const v = V();
+  const v = V(); resetZoom();
   v.raw = raw; v.stage = 'quad'; v.cur = 0; v.img = null; v.tr = { ed: [], es: [] }; v.ed = v.es = null; v.curve = null; v.k = null;
   const box = raw.demo ? null : movingBox(motionMap(raw.frames, raw.w, raw.h), raw.w, raw.h);
   const W = raw.w - 1, H = raw.h - 1;
@@ -232,7 +292,7 @@ async function straighten(whole) {
     catch (err) { busy(); hint('Could not straighten: ' + err.message + '. Move the corners apart and try again.'); return; }
     busy();
   }
-  v.stage = 'ready'; v.cur = 0; v.tr = { ed: [], es: [] }; v.ed = v.es = null; v.curve = null; v.k = null; S.mode = 'view';
+  v.stage = 'ready'; v.cur = 0; v.tr = { ed: [], es: [] }; v.ed = v.es = null; v.curve = null; v.k = null; S.mode = 'view'; resetZoom();
   v.motion = motionMap(v.img.frames, v.img.w, v.img.h);
   const st = raw.stats, f0 = v.img.frames[0];
   v.stats = `${st.unique} unique frames of ${st.raw} captured${st.missed ? ` (${st.missed} skipped by the phone)` : ''} · ${st.fps.toFixed(0)} fps effective · ${st.seconds.toFixed(1)} s · ` +
@@ -257,9 +317,12 @@ function togglePlay() {
 }
 
 function startTrace(which) {
-  const v = V();
+  const v = V(), ph = which.toUpperCase();
   stopPlay();
-  if (v[which] === null) v[which] = v.cur;
+  if (v[which] === null) {
+    hint(`First pick the ${ph} frame: step to ${which === 'ed' ? 'end-diastole (largest LV)' : 'end-systole (smallest LV)'} and tap "Set ${ph} here". Then tap Trace ${ph}.`);
+    render(); return;
+  }
   v.cur = v[which];
   S.mode = 'trace'; S.which = which;
   updateTraceHint(); render();
@@ -396,8 +459,18 @@ function render() {
     $('cEs').textContent = v.es === null ? 'ES –' : `ES: frame ${v.es + 1}`;
     $('traceStart').hidden = S.mode === 'trace';
     $('traceTools').hidden = S.mode !== 'trace';
-    $('bTraceEd').textContent = v.tr.ed.length ? 'Edit ED trace' : 'Trace ED';
-    $('bTraceEs').textContent = v.tr.es.length ? 'Edit ES trace' : 'Trace ES';
+    const done = w => v.tr[w].length >= 3;
+    const next = !done('ed') ? 'ed' : !done('es') ? 'es' : null;
+    for (const w of ['ed', 'es']) {
+      const b = $(w === 'ed' ? 'bTraceEd' : 'bTraceEs'), W = w.toUpperCase();
+      b.textContent = done(w) ? `✓ ${W} traced · edit` : v[w] === null ? `Trace ${W} (set frame first)` : `Trace ${W}`;
+      b.className = 'btn ' + (w === next ? 'primary' : w);
+    }
+    $('bDone').textContent = S.mode === 'trace'
+      ? (!done(S.which === 'ed' ? 'es' : 'ed') ? `Done → trace ${S.which === 'ed' ? 'ES' : 'ED'}` : 'Done')
+      : 'Done';
+    $('traceLbl').hidden = S.mode !== 'trace';
+    if (S.mode === 'trace') $('traceLbl').textContent = `Tracing ${S.which.toUpperCase()} on frame ${v[S.which] + 1}`;
     if (S.mode !== 'calib') $('calibRow').hidden = true;
     $('bMotion').classList.toggle('on', S.showMotion);
     $('stats').textContent = v.stats + (v.k ? ` · calibrated: 1 cm = ${(1 / v.k).toFixed(1)} px` : '') + ` · expected angle ${VIEWS[S.view].angle}`;
@@ -410,7 +483,7 @@ function render() {
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   if (V().stage === 'camera') return;
-  stopPlay(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = [];
+  stopPlay(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = []; resetZoom();
   hint(V().stage === 'empty' ? `Load a ${VIEWS[S.view].label} clip (${VIEWS[S.view].angle}).` : '');
   render();
 });
@@ -456,7 +529,8 @@ $('bDemo').onclick = () => {
 };
 $('bWarp').onclick = () => straighten(false);
 $('bWhole').onclick = () => straighten(true);
-const restart = () => { stopPlay(); S.v[S.view] = blank(); S.mode = 'view'; S.revealed = false; hint(''); render(); };
+$('bZoomReset').onclick = () => { resetZoom(); draw(); };
+const restart = () => { stopPlay(); resetZoom(); S.v[S.view] = blank(); S.mode = 'view'; S.revealed = false; hint(''); render(); };
 $('bRestart1').onclick = restart; $('bRestart2').onclick = restart;
 $('bCorners').onclick = () => { const v = V(); stopPlay(); v.stage = 'quad'; v.cur = 0; S.mode = 'view'; hint('Adjust the corners. Straightening again clears this view\'s traces.'); render(); };
 
@@ -473,9 +547,19 @@ $('bTraceEs').onclick = () => startTrace('es');
 $('bUndo').onclick = () => { V().tr[S.which].pop(); S.revealed = false; updateTraceHint(); render(); };
 $('bClear').onclick = () => { V().tr[S.which] = []; S.revealed = false; updateTraceHint(); render(); };
 $('bDone').onclick = () => {
-  const n = V().tr[S.which].length;
+  const v = V(), n = v.tr[S.which].length;
+  if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
+  const other = S.which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
   S.mode = 'view';
-  hint(n < 3 ? 'That trace needs at least 3 points.' : (V().tr.ed.length >= 3 && V().tr.es.length >= 3 ? 'Both traces done for this view.' : 'Now trace the other phase.'));
+  if (v.tr[other].length >= 3) {
+    hint('Both traces done for this view. See Results below, or switch view at the top.');
+  } else if (v[other] !== null) {
+    startTrace(other);                       // go straight to the other phase
+    hint(`Now ${OT} (frame ${v[other] + 1}): ` + $('hint').textContent.replace(/^[A-Z]{2}: /, ''));
+    return;
+  } else {
+    hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}.`);
+  }
   render();
 };
 $('bSuggest').onclick = () => { stopPlay(); S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV that reaches past the inner edge of the walls (where they move).'); render(); };
@@ -501,7 +585,7 @@ document.addEventListener('keydown', e => {
 });
 
 // Self-test hook: fill exact traces on demo clips (used by automated checks).
-window.EFCALC = {
+window.EFCALC = { Z,
   S, render,
   fillDemoTraces() {
     for (const id of Object.keys(VIEWS)) {
