@@ -59,10 +59,12 @@
     </div>
 
     <div class="group col" id="gReady" hidden>
+      <div class="transport">
+        <button class="btn" id="bPrev" aria-label="Step back one frame">‹ Back 1 frame</button>
+        <button class="btn play" id="bPlay" aria-label="Play or pause">▶ Play</button>
+        <button class="btn" id="bNext" aria-label="Step forward one frame">Forward 1 frame ›</button>
+      </div>
       <div class="row scrub">
-        <button class="btn icon" id="bPrev" aria-label="Previous frame">◀</button>
-        <button class="btn icon" id="bPlay" aria-label="Play or pause">▶</button>
-        <button class="btn icon" id="bNext" aria-label="Next frame">▶︎|</button>
         <input type="range" id="scrub" min="0" max="0" value="0" aria-label="Frame">
       </div>
       <p class="small" id="frameLbl"></p>
