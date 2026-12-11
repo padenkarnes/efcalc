@@ -10,7 +10,7 @@ import { buildSample, deliver, randomId } from './sample.js';
 
 const $ = id => document.getElementById(id);
 const VIEWS = {
-  me4c: { label: 'ME 4C', kind: 'long', angle: '0–10° (to ~20° to drop the LVOT)' },
+  me4c: { label: 'ME 4C', kind: 'long', angle: '0–10°, up to ~20° to drop the LVOT' },
   me2c: { label: 'ME 2C', kind: 'long', angle: '80–100°' },
   tg:   { label: 'TG SAX', kind: 'short', angle: '0–20°, mid-papillary' },
 };
@@ -52,7 +52,11 @@ function zoomAt(cx, cy, factor) {          // keep the point under (cx, cy) fixe
 function currentImage() {
   const v = V();
   if (v.stage === 'quad' && v.raw) return { g: v.raw.frames[Math.min(v.cur, v.raw.frames.length - 1)], w: v.raw.w, h: v.raw.h };
-  if (v.stage === 'ready' && v.img) return { g: v.img.frames[v.cur], w: v.img.w, h: v.img.h };
+  if (v.stage === 'ready' && v.img) {
+    // While tracing, always show (and snap on) the frame being traced, never a stepped-to one.
+    const i = S.mode === 'trace' && v[S.which] !== null ? v[S.which] : v.cur;
+    return { g: v.img.frames[i], w: v.img.w, h: v.img.h };
+  }
   return null;
 }
 
@@ -177,7 +181,7 @@ function drawTimeline() {
 }
 tl.addEventListener('pointerdown', e => {
   const seek = ev => {
-    const v = V(); if (!v.img) return;
+    const v = V(); if (!v.img || S.mode === 'trace') return;
     const r = tl.getBoundingClientRect(), n = v.img.frames.length;
     setFrame(Math.round(((ev.clientX - r.left - 6) / (r.width - 12)) * (n - 1)));
   };
@@ -467,6 +471,11 @@ function compute() {
     const k = p.k || 1;
     out.push({ kind: `${VIEWS[id].label} single-plane EF`, value: G.ejectionFraction(G.singlePlaneVolume(p.ed, k), G.singlePlaneVolume(p.es, k)), cat: false, extra: '', warn: '' });
   }
+  // A snap that failed (red) and was never adjusted makes the number unreliable: say so.
+  const unchecked = ids => ids.flatMap(id => ['ed', 'es'].filter(w => S.v[id].meta[w].snap?.gate === 'red' && !S.v[id].meta[w].drags)
+    .map(w => `${VIEWS[id].label} ${w.toUpperCase()}`));
+  const redWarn = ids => { const u = unchecked(ids); return u.length ? `Border not found on ${u.join(', ')} and not adjusted: this number may be far off. Drag those dots onto the endocardium.` : ''; };
+  for (const r of out) { const ids = r.kind === 'Biplane EF' ? ['me4c', 'me2c'] : r.kind.startsWith('ME 4C') ? ['me4c'] : ['me2c']; const w = redWarn(ids); if (w) r.warn = r.warn ? r.warn + ' ' + w : w; }
   if (pt) out.push({ kind: 'TG SAX FAC', value: G.fractionalAreaChange(pt.ed.area, pt.es.area), cat: false,
     extra: 'Fractional area change, not EF. No guideline FAC bands exist.', warn: '' });
   return out;
@@ -482,6 +491,7 @@ function renderResults() {
       <button class="btn primary" id="bReveal">Reveal</button><button class="btn ghost" id="bSkip">Skip</button></div>
       <p class="small">${res.length} result${res.length > 1 ? 's' : ''} ready. Committing to your own estimate first trains your eye.</p>`;
     el.innerHTML = h;
+    $('est').oninput = e => { S.estimate = e.target.value; };   // keep what was typed across re-renders
     $('bReveal').onclick = () => { S.estimate = $('est').value; S.revealed = true; renderResults(); };
     $('bSkip').onclick = () => { S.estimate = ''; S.revealed = true; renderResults(); };
     return;
@@ -561,7 +571,13 @@ function render() {
       ? (!done(S.which === 'ed' ? 'es' : 'ed') ? `Done → trace ${S.which === 'ed' ? 'ES' : 'ED'}` : 'Done')
       : 'Done';
     $('traceLbl').hidden = S.mode !== 'trace';
-    if (S.mode === 'trace') $('traceLbl').textContent = `Tracing ${S.which.toUpperCase()} on frame ${v[S.which] + 1}`;
+    if (S.mode === 'trace') {
+      const sn = v.meta[S.which].snap, gl = { green: 'border found', amber: 'check every dot', red: 'not found, trace by hand' };
+      $('traceLbl').innerHTML = `Tracing ${S.which.toUpperCase()} on frame ${v[S.which] + 1}` +
+        (sn ? ` <span class="gate ${sn.gate}">Snap: ${gl[sn.gate]}</span>` : '');
+    }
+    // While tracing, hide the frame controls (the trace is tied to its frame) so Undo / Clear / Done sit right under the image.
+    for (const id of ['transport', 'scrubRow', 'frameLbl', 'setRow']) $(id).hidden = S.mode === 'trace';
     if (S.mode !== 'calib') $('calibRow').hidden = true;
     $('bMotion').classList.toggle('on', S.showMotion);
     $('stats').textContent = v.stats + (v.k ? ` · calibrated: 1 cm = ${(1 / v.k).toFixed(1)} px` : '') + ` · expected angle ${VIEWS[S.view].angle}`;
@@ -575,7 +591,7 @@ $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   if (V().stage === 'camera') return;
   stopPlay(); stopTraceClock(); resetSampleButton(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = []; resetZoom();
-  hint(V().stage === 'empty' ? `Load a ${VIEWS[S.view].label} clip (${VIEWS[S.view].angle}).` : '');
+  hint(V().stage === 'empty' ? `Load the ${VIEWS[S.view].label} clip · angle ${VIEWS[S.view].angle}.` : '');
   render();
 });
 $('sex').value = S.sex;
@@ -649,7 +665,7 @@ $('bDone').onclick = () => {
     hint('Both traces done for this view. See Results below, or switch view at the top.');
   } else if (v[other] !== null) {
     startTrace(other);                       // go straight to the other phase
-    hint(`Now ${OT} (frame ${v[other] + 1}): ` + $('hint').textContent.replace(/^[A-Z]{2}: /, ''));
+    hint(`Now ${OT} (frame ${v[other] + 1}) · ` + $('hint').textContent.replace(/^[A-Z]{2}(: | · )/, ''));
     return;
   } else {
     hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}.`);
@@ -707,7 +723,7 @@ $('bClearLog').onclick = () => {
 };
 window.addEventListener('resize', () => draw());
 document.addEventListener('keydown', e => {
-  if (V().stage !== 'ready' || e.target.tagName === 'INPUT') return;
+  if (V().stage !== 'ready' || S.mode === 'trace' || e.target.tagName === 'INPUT') return;
   if (e.key === 'ArrowLeft') setFrame(V().cur - 1);
   if (e.key === 'ArrowRight') setFrame(V().cur + 1);
 });
@@ -737,5 +753,5 @@ document.addEventListener('touchend', e => {
 }, { passive: false });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-hint(`Load a ${VIEWS[S.view].label} clip (${VIEWS[S.view].angle}).`);
+hint(`Load the ${VIEWS[S.view].label} clip · angle ${VIEWS[S.view].angle}.`);
 render(); renderLog();

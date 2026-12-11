@@ -81,3 +81,6 @@ input[type=number] { width: 5.5em; }
 table { width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 8px; }
 td, th { text-align: left; padding: 6px 4px; border-bottom: 1px solid var(--line); }
 td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.btn:disabled, .chip:disabled, input[type=range]:disabled { opacity: .4; }
+.gate { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 10px; font-size: 13px; font-weight: 600; color: #0b0f12; }
+.gate.green { background: var(--acc); } .gate.amber { background: var(--es); } .gate.red { background: var(--warn); }
