@@ -3,17 +3,20 @@
 // as a closed loop, in the same {x, y} image-pixel form as the app's TG trace points.
 // Pure functions, no DOM. Input frame format matches the app: Uint8Array gray, row-major, w x h.
 //
-// Method (per call):
+// Method (per call), v2 (hardened on hard_synth.js; v1 = commit 49c658b):
 //  1. Gaussian-smooth a crop around the seed (sigma ~1.5 px).
 //  2. Cast N rays (default 48) from the seed; sample each at 0.5 px steps.
 //  3. On each ray list candidate endocardial edges: dark->bright steps with dark (blood) just
-//     inside and bright tissue sustained outward. Score = step strength x sustained-run factor.
+//     inside and tissue sustained outward. "Tissue" is judged against the edge's own local step,
+//     so a dim septum/lateral wall still counts next to a bright pericardium.
+//     Score = step strength (saturating at 0.3 x contrast) x sustained-run factor.
 //  4. Pick one candidate (or "no edge") per ray with a circular dynamic program (Viterbi) that
-//     rewards strong edges and penalises radius jumps between neighbouring rays. This is what
-//     keeps free papillary muscles / trabeculae INSIDE the loop: a blob only hits a few rays,
-//     and jumping in to it and back out costs more than following the continuous wall.
-//  5. Cleanup: reject radii far from the local circular median, fill gaps by circular
-//     interpolation, smooth. Re-centre on the loop centroid and repeat once.
+//     rewards edges, penalises radius jumps between neighbouring rays and prefers inner edges.
+//     "No edge" states remember the last radius, so the loop can't step out to the pericardium or
+//     the RV free wall across a dropout gap for free.
+//  5. Cleanup: reject radii far from the local circular median; replace rays far outside a robust
+//     ellipse-like fit; fill gaps; take the convex hull (papillary muscles and trabeculae are
+//     cavity, so the border bridges them); smooth. Re-centre on the loop centroid and repeat once.
 //  6. Resample to nPts points evenly spaced in angle (default 16).
 //
 // Gate (see README): green = use as is; amber = use but check/drag; red = fall back to manual.
@@ -31,8 +34,24 @@ const DEF = {
   smoothW: 0.5,       // DP weight for radius jumps between neighbouring rays
   jumpRef: 0.1,       // relative radius jump that costs smoothW
   missCost: 0.25,     // DP cost of switching between "edge" and "no edge"
-  inwardBias: 0.1,    // small preference for the inner of two similar candidates
+  gapBins: 32,        // "no edge" states that remember the last radius (0 = v1 single memoryless state)
+  gapW: 1,            // weight of the radius-jump cost when the loop leaves a "no edge" gap
+  inwardBias: 1.0,    // preference for the inner of two candidates (v1: 0.1). Strong, because the convex hull
+                      // afterwards bridges anything inner it catches (papillary muscles, trabeculae)
   iterations: 2,      // 1 = no re-centre; 2 = re-centre on the centroid once
+  localThr: 1,        // 1 = tissue threshold from the local step (dim walls still count); 0 = global (v1)
+  sNorm: 0.3,         // edge strength saturates at sNorm x contrast (v1: 1), so a dim wall scores like a bright one
+  insideW: 0,         // weight of a "blood-dark just inside the edge" score factor (tested, did not help; 0 = off)
+  segTol: 0,          // outward-plateau segment check (tested at 0.1-0.2: removed real wall on lobed shapes; 0 = off)
+  shapeTol: 0.18,     // outward-leak check: rays > 18% outside a robust 2nd-order fit are replaced (0 = off)
+  hull: 1,            // 1 = bridge inward dents with the convex hull (papillary muscles / trabeculae = cavity)
+};
+
+// Gate thresholds (override with opts.gate = { ... }). v1 was: red fracClean < 0.5, green fracClean >= 0.8,
+// no hull or darkIn terms.
+const GATE = {
+  redClean: 0.55, redHull: 0.012, redShape: 0.35, redConf: 0.5,
+  greenClean: 0.75, greenConf: 0.75, greenShape: 0.5, greenDark: 0.05, greenHull: 0.008,
 };
 
 // Separable Gaussian blur of a crop [x0,x1) x [y0,y1). Returns Float32Array crop.
@@ -133,6 +152,7 @@ function onePass(samp, cx, cy, o, band) {
   const hs = Math.round(2 / st);                         // derivative half-span: 2 px
   const win = Math.round(5 / st);                        // sub-pixel / dark-inside window: 5 px
   const runRef = o.runRef, minRun = o.minRun, gap = Math.round(1.5 / st);
+  const inNear = Math.round(3 / st), inFar = Math.round(Math.max(8, 0.04 * o.minDim) / st);
 
   // Candidates per ray
   const cands = [];
@@ -153,9 +173,13 @@ function onePass(samp, cx, cy, o, band) {
       // bright sustained outward
       let mx = -Infinity, kMx = k;
       for (let j = k; j <= Math.min(nS - 1, k + win); j++) if (p[j] > mx) { mx = p[j]; kMx = j; }
+      // Tissue threshold: v1 used a global level (blood + 50% contrast), which a bright pericardium pushes
+      // above a dim septum/lateral wall. localThr uses halfway between this edge's own dark and bright.
+      const thr = o.localThr ? Math.min(tHi, (mn + mx) / 2) : tHi;
+      if (o.localThr && mx - mn < o.minStep * C) continue;
       let j = k, lastHi = -1, misses = 0;
       while (j < nS && Number.isFinite(p[j])) {
-        if (p[j] >= tHi) { lastHi = j; misses = 0; } else if (lastHi >= 0 && ++misses > gap) break;
+        if (p[j] >= thr) { lastHi = j; misses = 0; } else if (lastHi >= 0 && ++misses > gap) break;
         else if (lastHi < 0 && j - k > win) break;
         j++;
       }
@@ -165,29 +189,51 @@ function onePass(samp, cx, cy, o, band) {
       const mid = (mn + mx) / 2;
       let r = k * st;
       for (let q = kMn; q < kMx; q++) if (p[q] < mid && p[q + 1] >= mid) { r = (q + (mid - p[q]) / (p[q + 1] - p[q])) * st; break; }
-      const s = clamp01(d / C) * Math.min(1, run / runRef);
-      list.push({ r, s, run, d });
+      // Inside darkness: median of the profile 3..14 px inside the edge should be blood-like. A far edge
+      // reached through a dropped-out wall (pericardium, RV free wall) has dim tissue there instead.
+      let inF = 1;
+      if (o.insideW > 0) {
+        const a0 = Math.max(0, k - inFar), a1 = Math.max(0, k - inNear);
+        if (a1 > a0) {
+          const seg = []; for (let q = a0; q <= a1; q++) seg.push(p[q]);
+          inF = 1 - o.insideW * (1 - clamp01(1 - (median(seg) - blood) / (0.35 * C)));
+        }
+      }
+      const s = clamp01(d / (o.sNorm * C)) * Math.min(1, run / runRef) * inF;
+      list.push({ r, s, run, d, inF, mn, mx });
     }
     cands.push(list);
   }
 
-  // Circular Viterbi over 3 laps, keep the middle lap. State 0 = "no edge".
+  // Circular Viterbi over 3 laps, keep the middle lap.
+  // "No edge" states: v1 had one, which forgot the radius, so the loop could step out to a far edge
+  // (pericardium, RV free wall) across a dropout gap for free. With gapBins > 0 there is one "no edge" state
+  // per radius bin, remembering the last edge radius, and leaving the gap pays the jump from that radius.
   const L = 3 * N, cost = [], back = [];
-  const unary = (c) => c ? -c.s + o.inwardBias * (c.r / o.rMax) : 0;
+  const nB = Math.max(0, o.gapBins | 0);
+  const lr0 = Math.log(Math.max(1, o.rMin * 0.5)), lr1 = Math.log(o.rMax * 1.6);
+  const binOf = r => nB ? Math.max(0, Math.min(nB - 1, Math.round((Math.log(Math.max(r, 1)) - lr0) / (lr1 - lr0) * (nB - 1)))) : 0;
+  const gaps = nB ? Array.from({ length: nB }, (_, b) => ({ gap: true, b, r: Math.exp(lr0 + (lr1 - lr0) * b / (nB - 1)) })) : [{ gap: true, b: 0, r: NaN }];
+  const G = gaps.length;
+  const unary = (c) => c.gap ? 0 : -c.s + o.inwardBias * (c.r / o.rMax);
+  const jumpC = (ra, rb) => { const rel = Math.abs(ra - rb) / Math.max(ra, rb, 1) / o.jumpRef; return o.smoothW * rel * rel; };
   const trans = (a, b) => {
-    if (!a && !b) return 0;
-    if (!a || !b) return o.missCost;
-    const rel = Math.abs(a.r - b.r) / Math.max(a.r, b.r, 1) / o.jumpRef;
-    return o.smoothW * rel * rel;
+    if (a.gap && b.gap) return a.b === b.b ? 0 : Infinity;
+    if (b.gap) return (!nB || binOf(a.r) === b.b) ? o.missCost : Infinity;
+    if (a.gap) return o.missCost + (nB ? o.gapW * jumpC(a.r, b.r) : 0);
+    return jumpC(a.r, b.r);
   };
   for (let t = 0; t < L; t++) {
-    const st_ = [null, ...cands[t % N]], c = new Float64Array(st_.length), bk = new Int32Array(st_.length);
+    const st_ = [...gaps, ...cands[t % N]], c = new Float64Array(st_.length), bk = new Int32Array(st_.length);
     if (t === 0) st_.forEach((s, j) => { c[j] = unary(s); });
     else {
-      const prev = [null, ...cands[(t - 1) % N]], pc = cost[t - 1];
+      const prev = [...gaps, ...cands[(t - 1) % N]], pc = cost[t - 1];
       st_.forEach((s, j) => {
         let best = Infinity, bi = 0;
-        prev.forEach((q, i) => { const v = pc[i] + trans(q, s); if (v < best) { best = v; bi = i; } });
+        if (s.gap) {                                       // from the same gap bin, or from a candidate in that bin
+          if (pc[j] < best) { best = pc[j]; bi = j; }
+          for (let i = G; i < prev.length; i++) { const v = pc[i] + trans(prev[i], s); if (v < best) { best = v; bi = i; } }
+        } else prev.forEach((q, i) => { const v = pc[i] + trans(q, s); if (v < best) { best = v; bi = i; } });
         c[j] = best + unary(s); bk[j] = bi;
       });
     }
@@ -199,7 +245,7 @@ function onePass(samp, cx, cy, o, band) {
   for (let t = L - 1; t >= 0; t--) { pick[t] = j; j = back[t][j]; }
   const chosen = [], rawR = new Float64Array(N).fill(NaN);
   for (let i = 0; i < N; i++) {
-    const s = pick[N + i], c = s ? cands[i][s - 1] : null;
+    const s = pick[N + i], c = s >= G ? cands[i][s - G] : null;
     chosen.push(c);
     if (c) rawR[i] = c.r;
   }
@@ -216,10 +262,144 @@ function onePass(samp, cx, cy, o, band) {
     const lm = median(nb);
     if (Math.abs(rawR[i] - lm) > Math.max(0.15 * lm, 3) || rawR[i] < 0.5 * gMed || rawR[i] > 1.8 * gMed) { r[i] = NaN; rejected++; }
   }
-  const filled = fillCircular(r);
+  // Outward-leak check: a dropped-out septum or lateral wall lets the loop follow the RV free wall or the
+  // pericardium. Fit a smooth 2nd-order polar curve (ellipse-like) with weights that ignore outward
+  // outliers; rays more than shapeTol outside it take the candidate nearest the fit, or become gaps.
+  let leakRays = 0, leakExcess = 0;
+  if (o.segTol > 0) {
+    // Segment check first: the DP can step out to a far edge through a short "no edge" gap without paying
+    // the radius-jump cost, which gives an outward plateau (lateral dropout -> pericardium / background,
+    // septal dropout -> RV free wall). Compare each shorter segment with the wall on either side of it.
+    const s = rejectOutwardSegments(r, cands, o.segTol);
+    leakRays += s.n; leakExcess = Math.max(leakExcess, s.excess);
+  }
+  if (o.shapeTol > 0) {
+    // Fit to the hull-bridged loop so papillary dents don't drag the fit inward.
+    const f0 = fillCircular(r), src = f0 ? (o.hull ? hullRadii(f0) : f0).map((v, i) => Number.isFinite(r[i]) ? v : NaN) : r;
+    const fit = robustFit2(src, o.shapeTol);
+    if (fit) for (let i = 0; i < N; i++) {
+      if (!Number.isFinite(r[i]) || r[i] <= fit[i] * (1 + o.shapeTol)) continue;
+      leakRays++; leakExcess = Math.max(leakExcess, r[i] / fit[i] - 1);
+      let alt = NaN, bd = o.shapeTol * fit[i];
+      for (const c of cands[i]) { const dd = Math.abs(c.r - fit[i]); if (dd <= bd) { bd = dd; alt = c.r; } }
+      r[i] = alt;
+    }
+  }
+  let filled = fillCircular(r), hullGain = 0;
+  if (filled && o.hull) {
+    // Guideline: papillary muscles and trabeculae are cavity, so the border runs outside them.
+    // A fused papillary muscle or a trabecular tip shows up as an inward dent; the convex hull bridges it.
+    const hr = hullRadii(filled);
+    let s0 = 0, s1 = 0;
+    for (let i = 0; i < N; i++) { s0 += filled[i]; s1 += hr[i]; }
+    hullGain = s1 / Math.max(s0, 1e-9) - 1;
+    filled = hr;
+  }
   const radii = filled ? smoothCircular(filled, 2) : null;
   const nClean = r.filter(Number.isFinite).length;
-  return { radii, rawR, chosen, cands, nClean, rejected, blood, bright, C };
+  return { radii, rawR, chosen, cands, nClean, rejected, blood, bright, C, hullGain, leakRays, leakExcess };
+}
+
+// Split the ray radii into continuous segments (broken by gaps or by >jump relative steps). Shorter segments
+// that sit more than tol outside the line joining the wall on either side are replaced by the candidate
+// nearest that line, or by a gap. Segments more than tol inside it (papillary muscles) are kept but are not
+// used as the "wall on either side" for others. Modifies r in place.
+function rejectOutwardSegments(r, cands, tol, jump = 0.12) {
+  const N = r.length, segs = [];
+  let start = -1;
+  for (let i = 0; i < N; i++) if (!Number.isFinite(r[i]) || (Number.isFinite(r[wrap(i - 1, N)]) && Math.abs(r[i] - r[wrap(i - 1, N)]) > jump * Math.min(r[i], r[wrap(i - 1, N)]))) { start = i; break; }
+  if (start < 0) return { n: 0, excess: 0 };                // one continuous loop
+  let cur = null;
+  for (let k = 0; k < N; k++) {
+    const i = wrap(start + k, N), v = r[i];
+    if (!Number.isFinite(v)) { cur = null; continue; }
+    const pv = r[wrap(i - 1, N)];
+    if (!cur || !Number.isFinite(pv) || Math.abs(v - pv) > jump * Math.min(v, pv)) { cur = []; segs.push(cur); }
+    cur.push(i);
+  }
+  if (segs.length < 2) return { n: 0, excess: 0 };
+  const order = segs.map((s, k) => k).sort((a, b) => segs[a].length - segs[b].length);
+  const flank = new Uint8Array(N); segs.forEach(s => s.forEach(i => { flank[i] = 1; }));
+  let n = 0, excess = 0;
+  for (const k of order.slice(0, -1)) {                     // never the longest segment
+    const s = segs[k];
+    s.forEach(i => { flank[i] = 0; });
+    let a = wrap(s[0] - 1, N), da = 1; while (!flank[a] && da < N) { a = wrap(a - 1, N); da++; }
+    let b = wrap(s[s.length - 1] + 1, N), db = 1; while (!flank[b] && db < N) { b = wrap(b + 1, N); db++; }
+    if (!flank[a] || !flank[b]) { s.forEach(i => { flank[i] = 1; }); continue; }
+    const span = da + (s.length - 1) + db, ratios = [], ref = [];
+    s.forEach((i, j) => { const f = (da + j) / span, e = r[a] * (1 - f) + r[b] * f; ref.push(e); ratios.push(r[i] / e); });
+    const m = median(ratios);
+    if (m > 1 + tol) {
+      excess = Math.max(excess, m - 1);
+      s.forEach((i, j) => {
+        let alt = NaN, bd = tol * ref[j];
+        for (const c of cands[i]) { const dd = Math.abs(c.r - ref[j]); if (dd <= bd) { bd = dd; alt = c.r; } }
+        r[i] = alt; n++;
+      });
+    } else if (m >= 1 - tol) s.forEach(i => { flank[i] = 1; });   // a wall piece: usable as a flank
+  }
+  return { n, excess };
+}
+
+// Weighted least-squares fit r(t) ~ a0 + a1 cos t + b1 sin t + a2 cos 2t + b2 sin 2t over the finite entries,
+// re-weighted so that points more than tol above the fit hardly count (asymmetric: leaks are outward).
+function robustFit2(r, tol) {
+  const N = r.length, idx = [];
+  for (let i = 0; i < N; i++) if (Number.isFinite(r[i])) idx.push(i);
+  if (idx.length < 8) return null;
+  const B = i => { const t = (i / N) * 2 * Math.PI; return [1, Math.cos(t), Math.sin(t), Math.cos(2 * t), Math.sin(2 * t)]; };
+  const w = new Float64Array(N).fill(1);
+  let coef = null, fit = null;
+  for (let it = 0; it < 6; it++) {
+    const A = Array.from({ length: 5 }, () => new Float64Array(6));
+    for (const i of idx) {
+      const b = B(i);
+      for (let p = 0; p < 5; p++) { for (let q = 0; q < 5; q++) A[p][q] += w[i] * b[p] * b[q]; A[p][5] += w[i] * b[p] * r[i]; }
+    }
+    for (let p = 0; p < 5; p++) A[p][p] += 1e-6;
+    coef = solve5(A); if (!coef) return fit;
+    fit = new Float64Array(N);
+    for (let i = 0; i < N; i++) { const b = B(i); let s = 0; for (let p = 0; p < 5; p++) s += coef[p] * b[p]; fit[i] = Math.max(1, s); }
+    for (const i of idx) { const e = r[i] / fit[i] - 1; w[i] = e > tol ? 0.02 : e < -tol ? 0.3 : 1; }
+  }
+  return fit;
+}
+function solve5(A) {
+  const n = 5;
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let k = c + 1; k < n; k++) if (Math.abs(A[k][c]) > Math.abs(A[p][c])) p = k;
+    if (Math.abs(A[p][c]) < 1e-12) return null;
+    [A[c], A[p]] = [A[p], A[c]];
+    for (let k = 0; k < n; k++) if (k !== c) { const f = A[k][c] / A[c][c]; for (let q = c; q <= n; q++) A[k][q] -= f * A[c][q]; }
+  }
+  return Array.from({ length: n }, (_, c) => A[c][n] / A[c][c]);
+}
+
+// Convex hull of a polar loop (radii at evenly spaced angles around the origin), returned as radii on the same rays.
+function hullRadii(radii) {
+  const N = radii.length, P = [];
+  for (let i = 0; i < N; i++) { const t = (i / N) * 2 * Math.PI; P.push([radii[i] * Math.cos(t), radii[i] * Math.sin(t)]); }
+  const S = P.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const cr = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], up = [];
+  for (const p of S) { while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+  for (let i = S.length - 1; i >= 0; i--) { const p = S[i]; while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], p) <= 0) up.pop(); up.push(p); }
+  const H = lo.slice(0, -1).concat(up.slice(0, -1));
+  const out = Float64Array.from(radii);
+  for (let i = 0; i < N; i++) {
+    const t = (i / N) * 2 * Math.PI, ux = Math.cos(t), uy = Math.sin(t);
+    let best = Infinity;
+    for (let k = 0; k < H.length; k++) {
+      const a = H[k], b = H[(k + 1) % H.length], ex = b[0] - a[0], ey = b[1] - a[1];
+      const den = ux * ey - uy * ex;
+      if (Math.abs(den) < 1e-12) continue;
+      const s = (a[0] * ey - a[1] * ex) / den, lam = (a[0] * uy - a[1] * ux) / den;
+      if (s > 0 && lam >= -1e-9 && lam <= 1 + 1e-9 && s < best) best = s;
+    }
+    if (Number.isFinite(best)) out[i] = Math.max(radii[i], best);
+  }
+  return out;
 }
 
 function ringPoints(cx, cy, radii, n) {
@@ -277,7 +457,7 @@ export function snapShortAxis(gray, w, h, seed, opts = {}) {
   }
   const ms = (typeof performance !== 'undefined' ? performance : Date).now() - t0;
   const dbg = { blood: res.blood, bright: res.bright, contrast: res.C, rawRadii: Array.from(res.rawR),
-    nClean: res.nClean, rejected: res.rejected, centers, ms };
+    nClean: res.nClean, rejected: res.rejected, hullGain: res.hullGain, leakRays: res.leakRays, leakExcess: res.leakExcess, centers, ms };
   if (!res.radii) return fail('no edges found', dbg);
 
   // Confidence
@@ -295,14 +475,20 @@ export function snapShortAxis(gray, w, h, seed, opts = {}) {
   const contrastOk = res.C >= 25;
   const sizeOk = rMean >= o.rMin * 1.2 && rMean <= o.rMax * 0.95;
   if (!contrastOk || !sizeOk) confidence = Math.min(confidence, 0.3);
-  // Gate rules (documented in README):
-  //  red   : contrast < 25 grey levels, implausible size, < 50% clean rays, shape ratio < 0.35, or confidence < 0.5
-  //  green : >= 80% clean rays, confidence >= 0.75, shape ratio >= 0.5
+  const ch = res.chosen.filter(Boolean);
+  const edgeC = ch.length ? median(ch.map(c => c.d / res.C)) : 0;                 // unsaturated edge step / contrast
+  const darkIn = ch.length ? median(ch.map(c => (c.mn - res.blood) / res.C)) : 1;  // how far above blood the inside is
+  const tissueOut = ch.length ? median(ch.map(c => (c.mx - res.blood) / res.C)) : 0;
+  // Gate rules (documented in README; calibrated on 256 hard synthetic cases, checked on 256 held-out ones):
+  //  red   : contrast < 25 grey levels, implausible size, fracClean < 0.55, hullGain > 0.012, shapeOk < 0.35,
+  //          or confidence < 0.5
+  //  green : fracClean >= 0.75, confidence >= 0.75, shapeOk >= 0.5, darkIn <= 0.05 and hullGain <= 0.008
   //  amber : everything else
+  const g = { ...GATE, ...(opts.gate || {}) };
   let gate = 'amber';
-  if (!contrastOk || !sizeOk || fracClean < 0.5 || shapeOk < 0.35 || confidence < 0.5) gate = 'red';
-  else if (fracClean >= 0.8 && confidence >= 0.75 && shapeOk >= 0.5) gate = 'green';
+  if (!contrastOk || !sizeOk || fracClean < g.redClean || res.hullGain > g.redHull || shapeOk < g.redShape || confidence < g.redConf) gate = 'red';
+  else if (fracClean >= g.greenClean && confidence >= g.greenConf && shapeOk >= g.greenShape && darkIn <= g.greenDark && res.hullGain <= g.greenHull) gate = 'green';
 
-  Object.assign(dbg, { fracClean, strength, smoothness, shapeOk, rMean });
+  Object.assign(dbg, { fracClean, strength, smoothness, shapeOk, rMean, edgeC, darkIn, tissueOut });
   return { points: ringPoints(cx, cy, radii, o.nPts), confidence, gate, radii: Array.from(radii), center: { x: cx, y: cy }, debug: dbg };
 }

@@ -5,6 +5,8 @@ import { loadClip, startCamera, stopCamera, captureFrames } from './capture.js';
 import { motionMap, movingBox, sharpness, clippedFraction, roiCurve, suggestEdEs } from './quality.js';
 import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
 import { snapShortAxis } from './snap.js';
+import { snapLongAxis } from './snapLong.js';
+import { buildSample, deliver, randomId } from './sample.js';
 
 const $ = id => document.getElementById(id);
 const VIEWS = {
@@ -13,7 +15,9 @@ const VIEWS = {
   tg:   { label: 'TG SAX', kind: 'short', angle: '0–20°, mid-papillary' },
 };
 const blank = () => ({ stage: 'empty', raw: null, quad: null, img: null, cur: 0, ed: null, es: null,
-  tr: { ed: [], es: [] }, k: null, demo: false, curve: null, motion: null, stats: '' });
+  tr: { ed: [], es: [] }, k: null, demo: false, curve: null, motion: null, stats: '', meta: blankMeta() });
+// Per-phase notes for training samples: snap proposal, snap gate, drag count, seconds spent tracing.
+function blankMeta() { return { ed: { proposal: null, snap: null, drags: 0, seconds: 0 }, es: { proposal: null, snap: null, drags: 0, seconds: 0 } }; }
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem('efcalc.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -299,13 +303,15 @@ function endPointer(e, cancelled) {
   const v = V(), d = S.drag;
   S.drag = null; S.pointer = null;
   if (!d || cancelled) return draw();
-  if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); updateTraceHint(); }
+  if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); v.meta[S.which].drags++; updateTraceHint(); }
   if (d.kind === 'add' && !d.moved) {
     const pts = v.tr[S.which];
     // TG SAX: the first tap in the cavity snaps a full outline (no AI). Red → trace by hand.
     if (VIEWS[S.view].kind === 'short' && pts.length === 0 && !S.noSnap) {
       const im = currentImage(), r = snapShortAxis(im.g, im.w, im.h, clampImg(toImg(e)));
       S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
+      v.meta[S.which].snap = { ...S.lastSnap };
+      v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg);
       if (r.gate === 'red') {
         S.noSnap = true;
         hint(`${S.which.toUpperCase()}: couldn't find the border there. Tap dots around the endocardial border by hand (or Clear and tap the cavity centre again).`);
@@ -321,8 +327,17 @@ function endPointer(e, cancelled) {
     S.undo.push(JSON.stringify(pts));
     pts.push(clampImg(toImg(e))); S.revealed = false;
     // ME views: hinge, hinge, apex → draw a full editable LV outline through them
-    if (VIEWS[S.view].kind === 'long' && pts.length === 3) v.tr[S.which] = initialOutline(pts[0], pts[1], pts[2]);
-    updateTraceHint();
+    // ...then snap the outline's dots onto the endocardial edge (no AI). Red → keep the plain outline.
+    if (VIEWS[S.view].kind === 'long' && pts.length === 3) {
+      const plain = initialOutline(pts[0], pts[1], pts[2]), ph = S.which.toUpperCase();
+      const im = currentImage(), r = snapLongAxis(im.g, im.w, im.h, pts[0], pts[1], pts[2]);
+      S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
+      if (v.meta?.[S.which]) { v.meta[S.which].snap = { ...S.lastSnap }; v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg); }
+      v.tr[S.which] = r.gate === 'red' ? plain : r.points.map(clampImg);
+      hint(r.gate === 'green' ? `${ph}: outline snapped to the border. Drag any dot that is off the endocardium (trabeculae and papillary muscles stay inside). Then Done.`
+        : r.gate === 'amber' ? `${ph}: outline snapped, but some wall was faint (often the apex or a dropout). Check every dot and drag onto the border. Then Done.`
+        : `${ph}: couldn't find the border. Drag the dots onto the endocardium, then Done.`);
+    } else updateTraceHint();
   }
   if (d.kind === 'calib' && !d.moved && S.calibPts.length < 2) {
     S.calibPts.push(clampImg(toImg(e)));
@@ -342,7 +357,7 @@ function busy(t) { $('busy').hidden = !t; $('busyText').textContent = t || ''; }
 
 async function afterCapture(raw) {
   const v = V(); resetZoom();
-  v.raw = raw; v.stage = 'quad'; v.cur = 0; v.img = null; v.tr = { ed: [], es: [] }; v.ed = v.es = null; v.curve = null; v.k = null;
+  v.raw = raw; v.stage = 'quad'; v.cur = 0; v.img = null; v.tr = { ed: [], es: [] }; v.meta = blankMeta(); v.ed = v.es = null; v.curve = null; v.k = null;
   const box = raw.demo ? null : movingBox(motionMap(raw.frames, raw.w, raw.h), raw.w, raw.h);
   const W = raw.w - 1, H = raw.h - 1;
   v.quad = box || [{ x: W * 0.04, y: H * 0.04 }, { x: W * 0.96, y: H * 0.04 }, { x: W * 0.96, y: H * 0.96 }, { x: W * 0.04, y: H * 0.96 }];
@@ -360,7 +375,7 @@ async function straighten(whole) {
     catch (err) { busy(); hint('Could not straighten: ' + err.message + '. Move the corners apart and try again.'); return; }
     busy();
   }
-  v.stage = 'ready'; v.cur = 0; v.tr = { ed: [], es: [] }; v.ed = v.es = null; v.curve = null; v.k = null; S.mode = 'view'; resetZoom();
+  v.stage = 'ready'; v.cur = 0; v.tr = { ed: [], es: [] }; v.meta = blankMeta(); v.ed = v.es = null; v.curve = null; v.k = null; S.mode = 'view'; resetZoom();
   v.motion = motionMap(v.img.frames, v.img.w, v.img.h);
   const st = raw.stats, f0 = v.img.frames[0];
   v.stats = `${st.unique} unique frames of ${st.raw} captured${st.missed ? ` (${st.missed} skipped by the phone)` : ''} · ${st.fps.toFixed(0)} fps effective · ${st.seconds.toFixed(1)} s · ` +
@@ -392,8 +407,13 @@ function startTrace(which) {
     render(); return;
   }
   v.cur = v[which];
-  S.mode = 'trace'; S.which = which; S.undo = []; S.noSnap = false;
+  S.mode = 'trace'; S.which = which; S.undo = []; S.noSnap = false; S.traceT0 = performance.now();
   updateTraceHint(); render();
+}
+// Add the time since startTrace to this phase's tracing time (for training samples).
+function stopTraceClock() {
+  if (S.mode === 'trace' && S.traceT0) V().meta[S.which].seconds += (performance.now() - S.traceT0) / 1000;
+  S.traceT0 = 0;
 }
 function updateTraceHint() {
   const v = V(), n = v.tr[S.which].length, ph = S.which.toUpperCase();
@@ -554,7 +574,7 @@ function render() {
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   if (V().stage === 'camera') return;
-  stopPlay(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = []; resetZoom();
+  stopPlay(); stopTraceClock(); resetSampleButton(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = []; resetZoom();
   hint(V().stage === 'empty' ? `Load a ${VIEWS[S.view].label} clip (${VIEWS[S.view].angle}).` : '');
   render();
 });
@@ -619,12 +639,12 @@ $('bUndo').onclick = () => {
   if (S.undo.length) V().tr[S.which] = JSON.parse(S.undo.pop());
   S.revealed = false; updateTraceHint(); render();
 };
-$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
+$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
 $('bDone').onclick = () => {
   const v = V(), n = v.tr[S.which].length;
   if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
   const other = S.which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
-  S.mode = 'view';
+  stopTraceClock(); S.mode = 'view';
   if (v.tr[other].length >= 3) {
     hint('Both traces done for this view. See Results below, or switch view at the top.');
   } else if (v[other] !== null) {
@@ -645,6 +665,40 @@ $('bCalibSet').onclick = () => {
 };
 $('bCalibCancel').onclick = () => { S.mode = 'view'; S.calibPts = []; hint(''); render(); };
 $('bMotion').onclick = () => { S.showMotion = !S.showMotion; render(); };
+
+// ---------- training sample (Phase 2, M1): zip to Files, never uploaded ----------
+$('sampleSrc').value = store.get('sampleSource', 'patient');
+$('sampleSrc').onchange = e => store.set('sampleSource', e.target.value);
+// A random id shared by every sample of the current case (changes with New case). Never a name or MRN.
+function sampleCaseId() {
+  const c = store.get('case', 1);
+  let sc = store.get('sampleCase', null);
+  if (!sc || sc.c !== c) { sc = { c, id: randomId(8) }; store.set('sampleCase', sc); }
+  return sc.id;
+}
+function resetSampleButton() { S.pendingSample = null; $('bSample').textContent = 'Save training sample'; }
+$('bSample').onclick = async () => {
+  const b = $('bSample'), report = r => hint(r === 'shared' || r === 'downloaded' ? `Training sample saved (${r === 'shared' ? 'share sheet' : 'download'}). Nothing was uploaded.`
+    : r === 'cancelled' ? 'Sample not saved (cancelled).' : 'Tap "Tap again to save zip" to finish saving.');
+  if (S.pendingSample) {                       // Safari needed a fresh tap to open the share sheet
+    const p = S.pendingSample; resetSampleButton(); return report(await deliver(p));
+  }
+  const v = V();
+  if (S.mode === 'trace') { hint('Tap Done to finish this trace first, then save the sample.'); return; }
+  if (v.stage !== 'ready' || v.ed === null || v.es === null || v.tr.ed.length < 3 || v.tr.es.length < 3) {
+    hint('Trace both ED and ES in this view first, then save the training sample.'); return;
+  }
+  b.disabled = true; busy('Packing sample…');
+  try {
+    const s = await buildSample({ viewId: S.view, view: v, caseId: sampleCaseId(),
+      source: v.demo ? 'demo' : $('sampleSrc').value, meta: v.meta });
+    busy();
+    const r = await deliver(s);
+    if (r === 'needs-tap') { S.pendingSample = s; b.textContent = 'Tap again to save zip'; }
+    report(r);
+  } catch (err) { busy(); hint('Could not save the sample: ' + err.message); }
+  finally { b.disabled = false; }
+};
 $('bNewCase').onclick = () => { store.set('case', store.get('case', 1) + 1); S.estimate = ''; S.revealed = false; renderLog(); renderResults(); hint('New case started.'); };
 $('bClearLog').onclick = () => {
   const b = $('bClearLog');

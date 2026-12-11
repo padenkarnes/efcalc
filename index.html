@@ -98,6 +98,13 @@
           <button class="btn" id="bCorners">Adjust corners</button>
           <button class="btn ghost" id="bRestart2">New clip</button>
         </div>
+        <div class="row">
+          <button class="btn" id="bSample">Save training sample</button>
+          <label class="small">Source
+            <select id="sampleSrc"><option value="patient">Patient</option><option value="simulator">Simulator</option><option value="dataport">Data portal</option><option value="echonet">EchoNet</option></select>
+          </label>
+        </div>
+        <p class="small">Saves this view's ED and ES frames and your dots as a zip, to Files on this phone. Nothing is uploaded.</p>
         <p class="small" id="stats"></p>
       </details>
     </div>
