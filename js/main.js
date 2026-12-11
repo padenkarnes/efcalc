@@ -4,6 +4,7 @@ import { warpAll } from './warp.js';
 import { loadClip, startCamera, stopCamera, captureFrames } from './capture.js';
 import { motionMap, movingBox, sharpness, clippedFraction, roiCurve, suggestEdEs } from './quality.js';
 import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
+import { snapShortAxis } from './snap.js';
 
 const $ = id => document.getElementById(id);
 const VIEWS = {
@@ -22,7 +23,7 @@ const store = {
 const S = {
   view: 'me4c', sex: store.get('sex', ''), v: { me4c: blank(), me2c: blank(), tg: blank() },
   mode: 'view', which: 'ed', drag: null, pointer: null, showMotion: false, calibPts: [], roi: null,
-  estimate: '', revealed: false, playTimer: null, undo: [],
+  estimate: '', revealed: false, playTimer: null, undo: [], noSnap: false, lastSnap: null,
 };
 const V = () => S.v[S.view];
 
@@ -301,6 +302,22 @@ function endPointer(e, cancelled) {
   if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); updateTraceHint(); }
   if (d.kind === 'add' && !d.moved) {
     const pts = v.tr[S.which];
+    // TG SAX: the first tap in the cavity snaps a full outline (no AI). Red → trace by hand.
+    if (VIEWS[S.view].kind === 'short' && pts.length === 0 && !S.noSnap) {
+      const im = currentImage(), r = snapShortAxis(im.g, im.w, im.h, clampImg(toImg(e)));
+      S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
+      if (r.gate === 'red') {
+        S.noSnap = true;
+        hint(`${S.which.toUpperCase()}: couldn't find the border there. Tap dots around the endocardial border by hand (or Clear and tap the cavity centre again).`);
+      } else {
+        S.undo.push(JSON.stringify(pts));
+        v.tr[S.which] = r.points.map(clampImg); S.revealed = false;
+        hint(r.gate === 'green'
+          ? `${S.which.toUpperCase()}: outline snapped. Drag any dot that is off the endocardium (papillary muscles stay inside). Then Done.`
+          : `${S.which.toUpperCase()}: outline snapped, but some wall was faint. Check it closely and drag dots onto the border. Then Done.`);
+      }
+      return render();
+    }
     S.undo.push(JSON.stringify(pts));
     pts.push(clampImg(toImg(e))); S.revealed = false;
     // ME views: hinge, hinge, apex → draw a full editable LV outline through them
@@ -375,7 +392,7 @@ function startTrace(which) {
     render(); return;
   }
   v.cur = v[which];
-  S.mode = 'trace'; S.which = which; S.undo = [];
+  S.mode = 'trace'; S.which = which; S.undo = []; S.noSnap = false;
   updateTraceHint(); render();
 }
 function updateTraceHint() {
@@ -386,7 +403,8 @@ function updateTraceHint() {
       : n === 2 ? `${ph} · step 3 of 3: tap the endocardium at the apex.`
       : `${ph}: drag the dots onto the endocardium (trabeculae inside). Drag anywhere on the line to add a dot and stretch it. Pinch to zoom. Then Done.`);
   } else {
-    hint(n < 3 ? `${ph}: tap around the endocardial border, papillary muscles inside the cavity.`
+    hint(n === 0 && !S.noSnap ? `${ph}: tap the middle of the LV cavity. The app will find the border for you to adjust.`
+      : n < 3 ? `${ph}: tap around the endocardial border, papillary muscles inside the cavity.`
       : `${ph}: keep tapping around, or drag the line or dots to adjust. Then Done.`);
   }
 }
@@ -601,7 +619,7 @@ $('bUndo').onclick = () => {
   if (S.undo.length) V().tr[S.which] = JSON.parse(S.undo.pop());
   S.revealed = false; updateTraceHint(); render();
 };
-$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; S.revealed = false; updateTraceHint(); render(); };
+$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
 $('bDone').onclick = () => {
   const v = V(), n = v.tr[S.which].length;
   if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
