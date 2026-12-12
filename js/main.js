@@ -341,7 +341,7 @@ function endPointer(e, cancelled) {
     const pts = v.tr[S.which];
     // TG SAX: the first tap in the cavity snaps a full outline (no AI). Red → trace by hand.
     if (VIEWS[S.view].kind === 'short' && pts.length === 0 && !S.noSnap) {
-      const im = currentImage(), r = snapShortAxis(im.g, im.w, im.h, clampImg(toImg(e)));
+      const im = currentImage(), r = snapShortAxis(im.g, im.w, im.h, clampImg(toImg(e)), { ref: sizeRef(v, S.which === 'ed' ? 'es' : 'ed') });
       S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
       v.meta[S.which].snap = { ...S.lastSnap };
       v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg);
@@ -718,6 +718,14 @@ $('bDone').onclick = () => {
   }
   render();
 };
+// TG SAX size prior for the snap: the equivalent radius of this view's finished trace at phase `ph`
+// (null if there isn't one). Keeps the small ES loop from collapsing onto the papillary muscles.
+function sizeRef(v, ph) {
+  const pts = v.tr[ph];
+  if (!pts || pts.length < 3) return null;
+  const a = G.shortAxisProfile(pts)?.area;
+  return a > 0 ? { radius: Math.sqrt(a / Math.PI), phase: ph } : null;
+}
 // ED/ES from a finished trace: follow the snapped border through the beat, then set the OTHER phase
 // (never moves the frame the user traced). Returns false when there is no trace to start from.
 function suggestFromTrace(auto) {
@@ -729,7 +737,7 @@ function suggestFromTrace(auto) {
     const A = pts[0], B = pts[pts.length - 1], M = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
     const apex = pts.reduce((a, q) => Math.hypot(q.x - M.x, q.y - M.y) > Math.hypot(a.x - M.x, a.y - M.y) ? q : a);
     seed = { frame: v[which], hingeA: A, hingeB: B, apex };
-  } else seed = { frame: v[which], center: G.shortAxisProfile(pts)?.centroid || { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length } };
+  } else seed = { frame: v[which], center: G.shortAxisProfile(pts)?.centroid || { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length }, ref: sizeRef(v, which) };
   busy(`Finding ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}…`);
   setTimeout(() => {                                     // let the message paint first
     let r = null;

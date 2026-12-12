@@ -1,6 +1,6 @@
 ﻿// sw.js: offline support. Network first (so updates arrive), cache as fallback.
 // 'no-cache' = always ask the server whether the file changed (cheap), so a new page never runs old code.
-const CACHE = 'efcalc-v17';
+const CACHE = 'efcalc-v18';
 const FILES = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'js/main.js', 'js/geometry.js', 'js/warp.js',
   'js/capture.js', 'js/quality.js', 'js/synth.js', 'js/snap.js', 'js/snapLong.js', 'js/track.js', 'js/zip.js', 'js/sample.js', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 

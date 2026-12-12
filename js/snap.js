@@ -45,6 +45,11 @@ const DEF = {
   segTol: 0,          // outward-plateau segment check (tested at 0.1-0.2: removed real wall on lobed shapes; 0 = off)
   shapeTol: 0.18,     // outward-leak check: rays > 18% outside a robust 2nd-order fit are replaced (0 = off)
   hull: 1,            // 1 = bridge inward dents with the convex hull (papillary muscles / trabeculae = cavity)
+  refLoEs: 0.45,      // with opts.ref from the ED trace: ES rays searched from 0.45 x ED radius (FAC up to ~80%)
+  refHiEs: 1.15,      // ...up to 1.15 x ED radius
+  refLoEd: 0.75,      // with opts.ref from the ES trace: ED rays searched from 0.75 x ES radius
+  precenter: 3,       // non-green snap: retry after this many pre-centre steps on the dark blob around the tap (0 = off)
+  retryMargin: 0.05,  // ...and keep the retry at the same gate only if its confidence is this much higher
 };
 
 // Gate thresholds (override with opts.gate = { ... }). v1 was: red fracClean < 0.5, green fracClean >= 0.8,
@@ -402,6 +407,43 @@ function hullRadii(radii) {
   return out;
 }
 
+// Centre of the dark blob around (cx, cy): on each ray, the first point from 1 px out where the profile rises
+// above halfway between the blood (small disc at the seed) and the bright level and stays there for minRun.
+// Rays that run far past the median hit (dropout) are ignored. Returns the centroid of that loop, or null.
+function blobCenter(samp, cx, cy, o) {
+  const N = o.nRays, st = o.step, nS = Math.ceil(o.rMax / st) + 1, disc = [], all = [], prof = [];
+  for (let y = -3; y <= 3; y++) for (let x = -3; x <= 3; x++) if (x * x + y * y <= 9) { const v = samp(cx + x, cy + y); if (Number.isFinite(v)) disc.push(v); }
+  for (let i = 0; i < N; i++) {
+    const t = (i / N) * 2 * Math.PI, dx = Math.cos(t), dy = Math.sin(t), p = new Float32Array(nS);
+    for (let k = 0; k < nS; k++) { p[k] = samp(cx + dx * k * st, cy + dy * k * st); if (Number.isFinite(p[k])) all.push(p[k]); }
+    prof.push(p);
+  }
+  if (disc.length < 5 || all.length < N) return null;
+  const blood = median(disc), bright = pct(all, 0.92), C = bright - blood;
+  if (!(C >= 25)) return null;
+  const thr = blood + 0.5 * C, need = Math.max(2, Math.round(o.minRun / st));
+  const hit = new Float64Array(N).fill(NaN);
+  for (let i = 0; i < N; i++) {
+    const p = prof[i];
+    for (let k = Math.round(1 / st), run = 0; k < nS && Number.isFinite(p[k]); k++) {
+      run = p[k] >= thr ? run + 1 : 0;
+      if (run >= need) { hit[i] = (k - need + 1) * st; break; }
+    }
+  }
+  const ok = hit.filter(Number.isFinite);
+  if (ok.length < 0.6 * N) return null;
+  const med = median(ok);
+  if (!(med >= 2)) return null;                                      // seed sits in tissue / bright speckle
+  for (let i = 0; i < N; i++) if (hit[i] > 2.5 * med) hit[i] = NaN;   // ran out through a dropout
+  const f = fillCircular(hit);
+  const c = f ? polyCentroid(ringPoints(cx, cy, f, N)) : null;
+  if (!c) return null;
+  // longest run of consecutive rays whose wall is closer than rMin (the near wall the edge passes can't see)
+  let near = 0, runN = 0;
+  for (let i = 0; i < 2 * N; i++) { if (hit[i % N] < o.rMin) { runN++; near = Math.max(near, Math.min(runN, N)); } else runN = 0; }
+  return { x: c.x, y: c.y, med, near, frac: ok.length / N, shift: Math.hypot(c.x - cx, c.y - cy) / med };
+}
+
 function ringPoints(cx, cy, radii, n) {
   const N = radii.length, pts = [];
   for (let k = 0; k < n; k++) {
@@ -438,14 +480,56 @@ export function snapShortAxis(gray, w, h, seed, opts = {}) {
   if (!gray || gray.length < w * h || !seed || !Number.isFinite(seed.x) || !Number.isFinite(seed.y)) return fail('bad input');
   if (seed.x < 0 || seed.y < 0 || seed.x > w - 1 || seed.y > h - 1) return fail('seed outside image');
 
-  // Blur once, on a crop big enough for both passes (seed may move by up to rMax/2 on re-centre).
-  const m = o.rMax * 1.5 + 6;
+  // Blur once, on a crop big enough for all passes (seed may move by up to rMax/2 on pre-centre and re-centre).
+  const m = o.rMax * (o.precenter ? 2 : 1.5) + 6;
   const x0 = Math.max(0, Math.floor(seed.x - m)), y0 = Math.max(0, Math.floor(seed.y - m));
   const x1 = Math.min(w, Math.ceil(seed.x + m) + 1), y1 = Math.min(h, Math.ceil(seed.y + m) + 1);
   const samp = sampler(blurCrop(gray, w, h, x0, y0, x1, y1, o.sigma));
 
-  let cx = seed.x, cy = seed.y, res = null, band = null;
+  // Size prior from the other phase of the same view (opts.ref = { radius, phase }: radius = equivalent radius
+  // sqrt(area/pi) of the user's trace at the other phase, phase = 'ed' | 'es' of THAT trace). At ES the cavity
+  // is small and the papillary muscles fill much of it, so in normal-function hearts the loop could collapse onto
+  // the papillary muscles or speckle around the tap. The ES loop can't be smaller than ~0.45 x the ED radius
+  // (FAC ~80%) or larger than the ED one; the ED loop can't be much smaller than the ES one.
+  const ref = opts.ref && opts.ref.radius > 0 ? opts.ref : null;
+  let prior = null;
+  if (ref) {
+    const R = ref.radius;
+    prior = ref.phase === 'es' ? [Math.max(o.rMin, o.refLoEd * R), o.rMax]
+      : [Math.max(o.rMin, o.refLoEs * R), Math.min(o.rMax, o.refHiEs * R)];
+    if (!(prior[1] > prior[0] * 1.2)) prior = null;
+  }
+
+  // Retry from a pre-centred seed when the snap from the tap isn't green: a tap close to the wall puts the near
+  // wall inside rMin, so the rays there miss it and run on into the outer tissue. The same finger error is a larger
+  // share of the small ES cavity, so this hit ES more than ED. Keep the retry only if its gate is better, or the
+  // same gate with clearly higher confidence (pre-centring on every snap hurt grey-blood frames with large
+  // papillary muscles, where the dark-blob centre is unreliable).
+  const r1 = attempt(samp, seed, o, prior, 0, opts, fail);
+  let out = r1;
+  if (o.precenter > 0 && r1.gate !== 'green') {
+    const r2 = attempt(samp, seed, o, prior, o.precenter, opts, fail);
+    const rank = { green: 0, amber: 1, red: 2 };
+    const moved = r2.debug.centers && r2.debug.centers.some(c => c.pre);
+    if (moved && (rank[r2.gate] < rank[r1.gate] || (r2.gate === r1.gate && r2.confidence > r1.confidence + o.retryMargin))) out = r2;
+    out.debug.retried = true; out.debug.retryUsed = out === r2;
+  }
+  out.debug.ms = (typeof performance !== 'undefined' ? performance : Date).now() - t0;
+  return out;
+}
+
+function attempt(samp, seed, o, prior, precenter, opts, fail) {
+  const inter = (a, b) => !a ? b : !b ? a : [Math.max(a[0], b[0]), Math.min(a[1], b[1])];
+  let cx = seed.x, cy = seed.y, res = null, band = prior;
   const centers = [{ x: cx, y: cy }];
+  for (let it = 0; it < precenter; it++) {
+    const c = blobCenter(samp, cx, cy, o);
+    if (!c) break;
+    const d = Math.hypot(c.x - seed.x, c.y - seed.y), cap = 0.5 * o.rMax;
+    const nx = d > cap ? seed.x + (c.x - seed.x) * cap / d : c.x, ny = d > cap ? seed.y + (c.y - seed.y) * cap / d : c.y;
+    if (Math.hypot(nx - cx, ny - cy) < 1) break;
+    cx = nx; cy = ny; centers.push({ x: cx, y: cy, pre: true, med: c.med, near: c.near, frac: c.frac, shift: c.shift });
+  }
   for (let it = 0; it < Math.max(1, o.iterations); it++) {
     res = onePass(samp, cx, cy, o, band);
     if (!res.radii || it === o.iterations - 1) break;
@@ -453,11 +537,10 @@ export function snapShortAxis(gray, w, h, seed, opts = {}) {
     if (!c || Math.hypot(c.x - cx, c.y - cy) < 1) break;
     const lo = Math.min(...res.radii), hi = Math.max(...res.radii);
     cx = c.x; cy = c.y; centers.push({ x: cx, y: cy });
-    band = [Math.max(o.rMin, 0.6 * lo), Math.min(o.rMax, 1.5 * hi)];
+    band = inter([Math.max(o.rMin, 0.6 * lo), Math.min(o.rMax, 1.5 * hi)], prior);
   }
-  const ms = (typeof performance !== 'undefined' ? performance : Date).now() - t0;
   const dbg = { blood: res.blood, bright: res.bright, contrast: res.C, rawRadii: Array.from(res.rawR),
-    nClean: res.nClean, rejected: res.rejected, hullGain: res.hullGain, leakRays: res.leakRays, leakExcess: res.leakExcess, centers, ms };
+    nClean: res.nClean, rejected: res.rejected, hullGain: res.hullGain, leakRays: res.leakRays, leakExcess: res.leakExcess, centers };
   if (!res.radii) return fail('no edges found', dbg);
 
   // Confidence

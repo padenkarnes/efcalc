@@ -4,7 +4,8 @@
 //
 // Input: the straightened frames of one loop, the view kind and ONE seed from the frame the user traced.
 //   long  (ME 4C / 2C): seed = { frame, hingeA, hingeB, apex }   (the user's first, last and middle dot)
-//   short (TG SAX)    : seed = { frame, center }                 (the cavity tap, or the trace centroid)
+//   short (TG SAX)    : seed = { frame, center, ref? }           (the cavity tap, or the trace centroid; ref =
+//                       { radius, phase } of the traced loop, a size prior for every frame's snap, see snap.js)
 // Method:
 //  1. Walk from the seed frame forward to the end and backward to the start, one frame at a time.
 //     ME: the hinges move with the annulus (the base descends in systole), so each hinge is re-found by
@@ -158,7 +159,7 @@ export function trackBeat(frames, w, h, kind, seed, opts = {}) {
     return r;
   };
   const runShort = (f, c) => {
-    const r = snapShortAxis(frames[f], w, h, c);
+    const r = snapShortAxis(frames[f], w, h, c, seed.ref ? { ref: seed.ref, precenter: 0 } : { precenter: 0 });   // seeds are loop centroids: no tap retry
     taps[f] = { center: c }; gates[f] = r.gate;
     if (r.gate !== 'red' && r.points.length >= 3) { outlines[f] = r.points; areas[f] = polyArea(r.points); }
     return r.gate !== 'red' && r.points.length >= 3 ? (centroid(r.points) || c) : c;
