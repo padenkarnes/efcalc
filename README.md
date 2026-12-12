@@ -7,7 +7,7 @@ A personal, educational Home Screen web app. You film the TEE monitor and get **
 1. **Pick the view** tab: ME 4C, ME 2C or TG SAX. Each view takes its own clip.
 2. **Get video in.**
    - **Import clip (recommended):** freeze the TEE and replay the cine loop. In the iPhone Camera app, set 60 fps, then long-press the image to lock exposure and focus (AE/AF Lock). Fill the frame without zooming, film 3–5 seconds, then use *Import clip*. The app reads up to the first 6 seconds.
-   - **Live camera:** records 4 seconds inside the app. It's quicker, but Safari gives little exposure control. The app lists what your phone allows.
+   - **Record live (camera):** records 4 seconds inside the app. It's quicker, but Safari gives little exposure control. The app lists what your phone allows.
    - **Demo clip:** a synthetic heart with a known answer (EF 57.6%, FAC 59.3%), for practice and checking.
 3. **Straighten.** Drag the 4 green corners onto the corners of the ultrasound image (or the monitor), then *Straighten*. *Use whole frame* skips this step.
 4. **Pick frames.** Use *‹ Back 1 frame*, *▶ Play* and *Forward 1 frame ›*, the slider, or tap the timeline. Use *Set ED here* and *Set ES here* (Lang 2015: ED = first frame after mitral closure or largest LV; ES = frame after aortic closure or smallest LV). Easiest: set and trace ED only. When you tap Done, the app follows your outline through the beat and suggests the ES frame (or ED, if you traced ES first). Step ±1 frame to check. *More tools → Suggest ED/ES* does the same from an existing trace; with no trace it proposes frames from a box you drag over the LV (make the box reach past the inner wall edges).
@@ -16,7 +16,7 @@ A personal, educational Home Screen web app. You film the TEE monitor and get **
    - **TG SAX:** tap once in the middle of the LV cavity and the app snaps an outline to the endocardium (no AI; papillary muscles stay inside). Drag dots or the line to adjust. If it can't find the border, it says so and you tap dots around the endocardium by hand; Clear lets you try the snap again.
    - **Zoom:** pinch on the image to zoom it (the rest of the app stays still); drag with one finger to pan when you're not tracing; *Reset zoom* returns to the full view. A magnifier appears while you drag a dot. *Undo* steps back through your edits; *Clear* starts the trace again.
 6. **Results.** Enter your own visual estimate first, then *Reveal*. Biplane EF needs both ME views. The EF category uses the Lang 2015 sex-specific bands, so set *Sex* at the top. FAC is shown as a number only; there are no guideline LV FAC bands.
-7. **Save this beat**, then repeat for more beats: 3 in sinus rhythm, at least 5 in AF. *This case* shows the mean and SD. *New case* starts a fresh average.
+7. **Save this beat**, then repeat for more beats: 3 in sinus rhythm, at least 5 in AF. *This case* shows the mean and SD. *New case* starts a fresh average and clears every view's clip and traces, ready to record or import the next patient (tap twice if anything is traced). *Re-record clip* (below the frame controls) replaces only the current view's clip and traces; the other views stay.
 
 **Volumes:** *More tools → Calibrate depth* means tapping two depth-scale marks a known distance apart. Volumes (mL) appear once both ME views are calibrated. EF itself doesn't need calibration, but uncalibrated biplane EF assumes both clips were filmed at the same zoom and depth.
 

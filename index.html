@@ -16,7 +16,7 @@
 </head>
 <body>
 <header class="top">
-  <div class="brand">EF Calc <span class="tag">educational · not for clinical decisions · v13</span></div>
+  <div class="brand">EF Calc <span class="tag">educational · not for clinical decisions · v14</span></div>
   <nav class="tabs" id="tabs" role="tablist"></nav>
   <label class="sex">Sex
     <select id="sex"><option value="">Not set</option><option value="male">Male</option><option value="female">Female</option></select>
@@ -42,7 +42,7 @@
   <section class="panel">
     <div class="group" id="gEmpty">
       <label class="btn primary file">Import clip<input type="file" id="file" accept="video/*"></label>
-      <button class="btn" id="bCamera">Live camera</button>
+      <button class="btn" id="bCamera">Record live (camera)</button>
       <button class="btn ghost" id="bDemo">Demo clip</button>
     </div>
 
@@ -55,7 +55,7 @@
     <div class="group" id="gQuad" hidden>
       <button class="btn primary" id="bWarp">Straighten</button>
       <button class="btn" id="bWhole">Use whole frame</button>
-      <button class="btn ghost" id="bRestart1">New clip</button>
+      <button class="btn ghost" id="bRestart1">Re-record clip</button>
     </div>
 
     <div class="group col" id="gReady" hidden>
@@ -89,6 +89,10 @@
         <button class="btn primary" id="bCalibSet">Set</button>
         <button class="btn" id="bCalibCancel">Cancel</button>
       </div>
+      <div class="row" id="clipRow">
+        <button class="btn ghost" id="bRestart2">Re-record clip</button>
+        <span class="small">Replaces this view's clip and traces only.</span>
+      </div>
       <details class="tools">
         <summary>More tools</summary>
         <div class="row">
@@ -96,7 +100,6 @@
           <button class="btn" id="bCalib">Calibrate depth</button>
           <button class="btn" id="bMotion">Show moving area</button>
           <button class="btn" id="bCorners">Adjust corners</button>
-          <button class="btn ghost" id="bRestart2">New clip</button>
         </div>
         <div class="row">
           <button class="btn" id="bSample">Save training sample</button>

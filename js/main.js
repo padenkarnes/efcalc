@@ -61,15 +61,28 @@ function currentImage() {
   return null;
 }
 
+// Small-viewport height (100svh): steady while Safari's toolbar shows/hides, so the image doesn't
+// resize mid-scroll. Falls back to innerHeight where svh isn't supported.
+const svhProbe = document.createElement('div');
+svhProbe.style.cssText = 'position:fixed;top:0;left:0;width:0;height:100vh;height:100svh;visibility:hidden;pointer-events:none';
+document.body.appendChild(svhProbe);
+const screenH = () => svhProbe.clientHeight || window.innerHeight;
+
 function draw() {
   const im = currentImage();
   const v = V();
   $('emptyMsg').hidden = v.stage !== 'empty';
   cv.hidden = !im;
-  if (!im) return;
-  const cssW = cv.parentElement.clientWidth, s = cssW / im.w, cssH = im.h * s, dpr = window.devicePixelRatio || 1;
-  if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr)) {
-    cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr); cv.style.height = cssH + 'px';
+  if (!im) return drawTimeline();          // hides the timeline when no clip is loaded
+  // Fit the image (no distortion) inside a box no taller than it is wide and no taller than ~62% of the
+  // screen, so on a phone there is always page above/below the image to scroll with. The canvas is
+  // exactly the image's size and is centred, so touch → image coordinates stay a plain scale.
+  const boxW = cv.parentElement.clientWidth, maxH = Math.max(160, Math.min(boxW, screenH() * 0.62));
+  const s = Math.min(boxW / im.w, maxH / im.h), cssW = im.w * s, cssH = im.h * s;
+  const dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(cssW * dpr) || cv.height !== Math.round(cssH * dpr) || cv.style.width !== cssW + 'px') {
+    cv.width = Math.round(cssW * dpr); cv.height = Math.round(cssH * dpr);
+    cv.style.width = cssW + 'px'; cv.style.height = cssH + 'px';
   }
   fit = { s, w: im.w, h: im.h, cw: cssW, ch: cssH };
   clampZoom();
@@ -578,7 +591,7 @@ function render() {
         (sn ? ` <span class="gate ${sn.gate}">Snap: ${gl[sn.gate]}</span>` : '');
     }
     // While tracing, hide the frame controls (the trace is tied to its frame) so Undo / Clear / Done sit right under the image.
-    for (const id of ['transport', 'scrubRow', 'frameLbl', 'setRow']) $(id).hidden = S.mode === 'trace';
+    for (const id of ['transport', 'scrubRow', 'frameLbl', 'setRow', 'clipRow']) $(id).hidden = S.mode === 'trace';
     if (S.mode !== 'calib') $('calibRow').hidden = true;
     $('bMotion').classList.toggle('on', S.showMotion);
     $('stats').textContent = v.stats + (v.k ? ` · calibrated: 1 cm = ${(1 / v.k).toFixed(1)} px` : '') + ` · expected angle ${VIEWS[S.view].angle}`;
@@ -592,7 +605,7 @@ $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   if (V().stage === 'camera') return;
   stopPlay(); stopTraceClock(); resetSampleButton(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = []; resetZoom();
-  hint(V().stage === 'empty' ? `Load the ${VIEWS[S.view].label} clip · angle ${VIEWS[S.view].angle}.` : '');
+  if (V().stage === 'empty') loadHint(); else hint('');
   render();
 });
 $('sex').value = S.sex;
@@ -638,8 +651,25 @@ $('bDemo').onclick = () => {
 $('bWarp').onclick = () => straighten(false);
 $('bWhole').onclick = () => straighten(true);
 $('bZoomReset').onclick = () => { resetZoom(); draw(); };
-const restart = () => { stopPlay(); resetZoom(); S.v[S.view] = blank(); S.mode = 'view'; S.revealed = false; hint(''); render(); };
-$('bRestart1').onclick = restart; $('bRestart2').onclick = restart;
+// Two-tap confirm (same pattern as Clear log): the first tap arms the button for 4 s, the second acts.
+function armOrRun(b, label, armedLabel, needsConfirm, run) {
+  if (!needsConfirm || b.dataset.armed) { clearTimeout(+b.dataset.timer); delete b.dataset.armed; b.textContent = label; return run(); }
+  b.dataset.armed = '1'; b.textContent = armedLabel;
+  b.dataset.timer = setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
+  return false;
+}
+const hasTraces = v => v.tr.ed.length > 0 || v.tr.es.length > 0;
+const loadHint = (prefix = '') => hint(`${prefix}Load the ${VIEWS[S.view].label} clip · angle ${VIEWS[S.view].angle}. Record live (camera) films the monitor now; Import clip uses a video from the Camera app.`);
+// Re-record: discard this view's clip and traces, back to the record/import step. Other views stay.
+function restart(b) {
+  armOrRun(b, 'Re-record clip', 'Tap again: discard this view\'s traces', hasTraces(V()), () => {
+    stopPlay(); stopTraceClock(); resetSampleButton(); resetZoom();
+    S.v[S.view] = blank(); S.mode = 'view'; S.calibPts = []; S.roi = null; S.undo = []; S.noSnap = false; S.revealed = false;
+    loadHint(`${VIEWS[S.view].label} clip discarded. `); render();
+    $('hint').scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+}
+$('bRestart1').onclick = e => restart(e.currentTarget); $('bRestart2').onclick = e => restart(e.currentTarget);
 $('bCorners').onclick = () => { const v = V(); stopPlay(); v.stage = 'quad'; v.cur = 0; S.mode = 'view'; hint('Adjust the corners. Straightening again clears this view\'s traces.'); render(); };
 
 $('scrub').oninput = e => { stopPlay(); setFrame(+e.target.value); };
@@ -748,7 +778,19 @@ $('bSample').onclick = async () => {
   } catch (err) { busy(); hint('Could not save the sample: ' + err.message); }
   finally { b.disabled = false; }
 };
-$('bNewCase').onclick = () => { store.set('case', store.get('case', 1) + 1); S.estimate = ''; S.revealed = false; renderLog(); renderResults(); hint('New case started.'); };
+// New case: new log average AND clear every view's clip and traces, then show the record/import step.
+$('bNewCase').onclick = e => {
+  armOrRun(e.currentTarget, 'New case', 'Tap again: clear all views', Object.values(S.v).some(hasTraces), () => {
+    stopPlay(); stopTraceClock(); resetSampleButton(); resetZoom();
+    if (Object.values(S.v).some(v => v.stage === 'camera')) stopCamera($('vid'));
+    for (const id of Object.keys(VIEWS)) S.v[id] = blank();
+    S.mode = 'view'; S.calibPts = []; S.roi = null; S.undo = []; S.noSnap = false; S.showMotion = false; S.lastSnap = null;
+    S.estimate = ''; S.revealed = false;
+    store.set('case', store.get('case', 1) + 1);
+    renderLog(); render(); loadHint('New case started. ');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+};
 $('bClearLog').onclick = () => {
   const b = $('bClearLog');
   if (b.dataset.armed) { store.set('log', []); delete b.dataset.armed; b.textContent = 'Clear log'; renderLog(); hint('Log cleared.'); }
@@ -786,5 +828,5 @@ document.addEventListener('touchend', e => {
 }, { passive: false });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-hint(`Load the ${VIEWS[S.view].label} clip · angle ${VIEWS[S.view].angle}.`);
+loadHint();
 render(); renderLog();

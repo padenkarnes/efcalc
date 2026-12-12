@@ -36,8 +36,10 @@ input[type=number] { width: 5.5em; }
 
 .stage { margin-top: 10px; }
 .wrap { position: relative; background: #000; border-radius: 10px; overflow: hidden; min-height: 220px; }
-#cv { display: block; width: 100%; touch-action: none; }
-#vid { display: block; width: 100%; }
+/* Image box is at most square and at most ~62% of the screen tall (JS sizes #cv to fit inside it), so
+   the page above/below always stays reachable for scrolling. Touches on the black side bars scroll. */
+#cv { display: block; margin: 0 auto; touch-action: none; }
+#vid { display: block; width: 100%; aspect-ratio: 1 / 1; max-height: 62vh; max-height: 62svh; object-fit: contain; background: #000; }
 .empty { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 18px; color: var(--mute); font-size: 15px; }
 .empty p { margin: 4px 0; max-width: 60ch; }
 .empty b { color: var(--ink); }
