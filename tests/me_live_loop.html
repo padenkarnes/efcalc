@@ -157,7 +157,7 @@ function lvAt(V, p, PP = P) {
 }
 // Half-width at distance s from the annulus. side -1 = screen left, +1 = right. layer 0 endo, 1 epi, 2 pericardium.
 function halfW(V, S, s, side, layer = 0) {
-  const add = layer === 0 ? 0 : layer === 1 ? S.T : S.T + 7, len = layer === 0 ? S.L : layer === 1 ? S.L + S.Ta : S.L + S.Ta + 7;
+  const add = layer === 0 ? 0 : layer === 1 ? S.T : S.T + 8, len = layer === 0 ? S.L : layer === 1 ? S.L + S.Ta : S.L + S.Ta + 8;
   const u = s / len; if (u < 0 || u >= 1) return -1;
   return (S.R + add) * shape(u, V.pe, V.tp) / V.norm * (1 + side * V.asym * Math.sin(Math.PI * u));
 }
@@ -232,14 +232,14 @@ function renderFrame(V, f) {
       if (v < 0 && inT) {
         if (wl[ii] >= 0 && t >= -wl[ii] && t <= wr[ii]) {            // LV cavity, faint trabecular fuzz at the border
           const sr = s * E.L / S.L, tr = t / S.kd;
-          const de = Math.min(t + wl[ii], wr[ii] - t, S.L - s), edge = Math.max(0, 1 - de / 6);
-          v = blood() + 40 * edge * edge * tex(E.Ox + sr * ux + tr * nx, E.Oy + sr * uy + tr * ny);
+          const de = Math.min(t + wl[ii], wr[ii] - t, S.L - s), edge = Math.max(0, 1 - de / 2.5);
+          v = blood() + 12 * edge * edge * tex(E.Ox + sr * ux + tr * nx, E.Oy + sr * uy + tr * ny);
         } else if (el[ii] >= 0 && t >= -el[ii] && t <= er[ii]) {     // LV myocardium, speckle moves with the wall
           const sr = s * E.L / S.L, tr = t / S.kd;
           const q = Math.min(1, Math.max(0, (s - 0.65 * S.L) / (0.35 * S.L))), sd = t < 0 ? -1 : 1;
           const Nx = sd * nx * (1 - q) + ux * q, Ny = sd * ny * (1 - q) + uy * q;
           const spec = 0.62 + 0.38 * Math.abs((Nx * BX[i] + Ny * BY[i]) / Math.hypot(Nx, Ny)); // walls along the beam are weaker
-          v = 155 * spec * tex(E.Ox + sr * ux + tr * nx, E.Oy + sr * uy + tr * ny);
+          v = 118 * spec * tex(E.Ox + sr * ux + tr * nx, E.Oy + sr * uy + tr * ny);
         }
       }
       if (v < 0 && s < 0) {                                           // LA
@@ -265,7 +265,13 @@ function renderFrame(V, f) {
       }
       if (v < 0) {                                                    // everything else: tissue, bright pericardium
         const dep = DEP[i], near = dep < 85 ? 95 * Math.sin(Math.PI * Math.max(0, dep - 12) / 73) : 0;
-        const peri = inT && pl[ii] >= 0 && t >= -pl[ii] && t <= pr[ii] ? 80 : 0;
+        // Pericardium: a thin bright line ~5 px outside the epicardium, with ordinary tissue between
+        // (not a filled halo or a dark gap, which read as a second wall / shadow beside the myocardium).
+        let peri = 0;
+        if (inT && pl[ii] >= 0 && t >= -pl[ii] && t <= pr[ii]) {
+          const f = el[ii] >= 0 ? (Math.abs(t) - (t < 0 ? el[ii] : er[ii])) / (pl[ii] - el[ii]) : (s - (S.L + S.Ta)) / 8;
+          if (f > 0.6) peri = 110;
+        }
         v = (32 + near + peri) * tex(x, y);
       }
       v *= g;

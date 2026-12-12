@@ -119,6 +119,7 @@ function draw() {
       ctx.setLineDash([]);
     }
   }
+  if (S.pointer && S.drag && (S.drag.kind === 'add' || S.drag.kind === 'calib')) dot(P(S.pointer), 6, 'rgba(63,214,138,.45)', '#3fd68a');   // pending dot under the finger
   if (S.pointer && loupeWanted(S.drag)) drawLoupe(S.pointer, sk, cssW);
   drawTimeline();
 }
@@ -169,12 +170,18 @@ function drawMotion(mm, s) {
 function loupeWanted(d) {
   if (!d) return false;
   if (d.kind === 'quad' || d.kind === 'pt') return true;
-  if (d.kind === 'add' || d.kind === 'calib') return !d.moved;
+  if (d.kind === 'add' || d.kind === 'calib') return true;   // press, slide as far as you like, lift to place
   return false;
 }
 
+let loupeSide = 0;   // 1 = right, -1 = left, 0 = choose on the next press
 function drawLoupe(p, s, cssW) {
-  const R = 60, M = 3, cx = p.x * s + Z.tx < cssW / 2 ? cssW - R - 8 : R + 8, cy = R + 8;
+  const R = 60, M = 3, fx = p.x * s + Z.tx, cy = R + 8;
+  // Sit on the side away from the finger; only swap when the finger gets close to the loupe (no flicker at the midline).
+  if (loupeSide === 0) loupeSide = fx < cssW / 2 ? 1 : -1;
+  else if (loupeSide === 1 && fx > cssW - 2 * R - 24) loupeSide = -1;
+  else if (loupeSide === -1 && fx < 2 * R + 24) loupeSide = 1;
+  const cx = loupeSide === 1 ? cssW - R - 8 : R + 8;
   ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
   ctx.fillStyle = '#000'; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
   // Clip the source square to the image ourselves: near an edge/corner, iOS Safari stretches
@@ -308,7 +315,7 @@ cv.addEventListener('pointerdown', e => {
   } else if (Z.k > 1) {
     S.drag = { kind: 'pan', last: toCss(e) };
   }
-  S.pointer = p; draw();
+  S.pointer = p; loupeSide = 0; draw();
 });
 cv.addEventListener('pointermove', e => {
   if (!touches.has(e.pointerId)) return;
@@ -334,15 +341,15 @@ cv.addEventListener('pointermove', e => {
 function endPointer(e, cancelled) {
   touches.delete(e.pointerId);
   if (pinch) { if (touches.size === 0) pinch = null; draw(); return; }   // finish the pinch quietly
-  const v = V(), d = S.drag;
+  const v = V(), d = S.drag, lift = S.pointer || clampImg(toImg(e));   // dot lands where the finger lifts
   S.drag = null; S.pointer = null;
   if (!d || cancelled) return draw();
   if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); v.meta[S.which].drags++; updateTraceHint(); }
-  if (d.kind === 'add' && !d.moved) {
+  if (d.kind === 'add') {
     const pts = v.tr[S.which];
     // TG SAX: the first tap in the cavity snaps a full outline (no AI). Red → trace by hand.
     if (VIEWS[S.view].kind === 'short' && pts.length === 0 && !S.noSnap) {
-      const im = currentImage(), r = snapShortAxis(im.g, im.w, im.h, clampImg(toImg(e)), { ref: sizeRef(v, S.which === 'ed' ? 'es' : 'ed') });
+      const im = currentImage(), r = snapShortAxis(im.g, im.w, im.h, lift, { ref: sizeRef(v, S.which === 'ed' ? 'es' : 'ed') });
       S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
       v.meta[S.which].snap = { ...S.lastSnap };
       v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg);
@@ -359,7 +366,7 @@ function endPointer(e, cancelled) {
       return render();
     }
     S.undo.push(JSON.stringify(pts));
-    pts.push(clampImg(toImg(e))); S.revealed = false;
+    pts.push(lift); S.revealed = false;
     // ME views: hinge, hinge, apex → draw a full editable LV outline through them
     // ...then snap the outline's dots onto the endocardial edge (no AI). Red → keep the plain outline.
     if (VIEWS[S.view].kind === 'long' && pts.length === 3) {
@@ -373,8 +380,8 @@ function endPointer(e, cancelled) {
         : `${ph}: couldn't find the border. Drag the dots onto the endocardium, then Done.`);
     } else updateTraceHint();
   }
-  if (d.kind === 'calib' && !d.moved && S.calibPts.length < 2) {
-    S.calibPts.push(clampImg(toImg(e)));
+  if (d.kind === 'calib' && S.calibPts.length < 2) {
+    S.calibPts.push(lift);
     if (S.calibPts.length === 2) { $('calibRow').hidden = false; hint('Enter the distance between the two points.'); }
   }
   if (d.kind === 'roi') finishRoi();
@@ -517,20 +524,20 @@ function compute() {
     const k4 = cal ? p4.k : 1, k2 = cal ? p2.k : 1;
     const edv = G.biplaneVolume(p4.ed, p2.ed, k4, k2), esv = G.biplaneVolume(p4.es, p2.es, k4, k2);
     const mm = G.lengthMismatch(p4.ed.L * k4, p2.ed.L * k2);
-    out.push({ kind: 'Biplane EF', value: G.ejectionFraction(edv, esv), cat: true,
+    out.push({ views: ['me4c', 'me2c'], kind: 'Biplane EF', value: G.ejectionFraction(edv, esv), cat: true,
       extra: cal ? `EDV ${edv.toFixed(0)} mL · ESV ${esv.toFixed(0)} mL` : 'Volumes hidden until both views are depth-calibrated. EF assumes both clips were filmed at the same zoom and depth.',
       warn: mm > 0.1 ? `ED long axes differ by ${(mm * 100).toFixed(0)}% (app heuristic; the guideline sets no limit). Check for apical foreshortening.` : '' });
   }
   for (const [id, p] of [['me4c', p4], ['me2c', p2]]) if (p) {
     const k = p.k || 1;
-    out.push({ kind: `${VIEWS[id].label} single-plane EF`, value: G.ejectionFraction(G.singlePlaneVolume(p.ed, k), G.singlePlaneVolume(p.es, k)), cat: false, extra: '', warn: '' });
+    out.push({ views: [id], single: true, kind: `${VIEWS[id].label} single-plane EF`, value: G.ejectionFraction(G.singlePlaneVolume(p.ed, k), G.singlePlaneVolume(p.es, k)), cat: false, extra: '', warn: '' });
   }
   // A snap that failed (red) and was never adjusted makes the number unreliable: say so.
   const unchecked = ids => ids.flatMap(id => ['ed', 'es'].filter(w => S.v[id].meta[w].snap?.gate === 'red' && !S.v[id].meta[w].drags)
     .map(w => `${VIEWS[id].label} ${w.toUpperCase()}`));
   const redWarn = ids => { const u = unchecked(ids); return u.length ? `Border not found on ${u.join(', ')} and not adjusted: this number may be far off. Drag those dots onto the endocardium.` : ''; };
   for (const r of out) { const ids = r.kind === 'Biplane EF' ? ['me4c', 'me2c'] : r.kind.startsWith('ME 4C') ? ['me4c'] : ['me2c']; const w = redWarn(ids); if (w) r.warn = r.warn ? r.warn + ' ' + w : w; }
-  if (pt) out.push({ kind: 'TG SAX FAC', value: G.fractionalAreaChange(pt.ed.area, pt.es.area), cat: false,
+  if (pt) out.push({ views: ['tg'], kind: 'TG SAX FAC', value: G.fractionalAreaChange(pt.ed.area, pt.es.area), cat: false,
     extra: 'Fractional area change, not EF. No guideline FAC bands exist.', warn: '' });
   return out;
 }
@@ -558,7 +565,10 @@ function renderResults() {
   if (S.estimate !== '') h += `<p class="small">Your estimate: ${esc(S.estimate)}%.</p>`;
   if (res.some(r => r.kind === 'Biplane EF')) h += '<p class="small">ME biplane Simpson\'s "has limited validation" on TEE (Hahn 2013). Ranges are TTE reference values, which Lang 2015 applies to TEE.</p>';
   if (anyDemo) h += `<p class="small">Demo truth: EF ${DEMO_TRUTH.ef.toFixed(1)}%, FAC ${DEMO_TRUTH.fac.toFixed(1)}%.</p>`;
-  h += '<div class="row"><button class="btn primary" id="bSave">Save this beat</button></div>';
+  const pend = pendingRows(res);
+  const lbl = pend.length ? 'Save beat: ' + pend.map(r => `${shortKind(r)} ${r.value.toFixed(0)}%`).join(' + ') : 'Already saved';
+  h += `<div class="row"><button class="btn primary" id="bSave"${pend.length ? '' : ' disabled'}>${esc(lbl)}</button></div>`
+    + (pend.length ? '' : '<p class="small">Already saved. Trace another beat (or change a trace) to add one.</p>');
   el.innerHTML = h;
   $('bSave').onclick = () => saveBeat(res);
 }
@@ -566,14 +576,31 @@ function renderResults() {
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------- log (numbers only) ----------
+// One Save = one beat. Each view's traces get a "stamp" (frames + trace points) when saved; a view is
+// "unsaved" while its current stamp differs. Editing a trace, or re-recording/New case, makes it unsaved again.
+S.saved = {};
+const traceStamp = id => { const v = S.v[id], r = a => a.map(p => `${Math.round(p.x * 10)},${Math.round(p.y * 10)}`).join(';');
+  return `${v.ed}|${v.es}|${r(v.tr.ed)}|${r(v.tr.es)}`; };
+const isSaved = id => S.saved[id] === traceStamp(id);
+// What a Save would log now: Biplane EF if both ME views are traced (the single-plane rows are then not
+// logged, so the same beat is never counted twice and each measure keeps one row per beat); otherwise the
+// single-plane EF; TG FAC separately. Only results with at least one unsaved view are included.
+function pendingRows(res) {
+  const hasBi = res.some(r => r.kind === 'Biplane EF');
+  return res.filter(r => Number.isFinite(r.value) && !(r.single && hasBi) && r.views.some(id => !isSaved(id)));
+}
+const shortKind = r => r.kind === 'Biplane EF' ? 'biplane EF' : r.kind === 'TG SAX FAC' ? 'FAC' : r.kind.replace(' single-plane EF', ' EF');
 function saveBeat(res) {
+  const rows = pendingRows(res);
+  if (!rows.length) return;
   const log = store.get('log', []), caseId = store.get('case', 1), now = new Date();
   const t = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  for (const r of res) if (Number.isFinite(r.value)) log.push({ c: caseId, t, kind: r.kind, v: +r.value.toFixed(2),
+  for (const r of rows) log.push({ c: caseId, t, kind: r.kind, v: +r.value.toFixed(2),
     est: S.estimate === '' || !r.kind.includes('EF') ? null : +S.estimate });
   store.set('log', log);
-  hint('Saved. Measure another beat for the average.');
-  renderLog();
+  for (const r of res) for (const id of r.views) S.saved[id] = traceStamp(id);
+  hint('Saved. Trace another beat for the average.');
+  renderLog(); renderResults();
 }
 function renderLog() {
   const caseId = store.get('case', 1), rows = store.get('log', []).filter(r => r.c === caseId), el = $('logBody');
@@ -705,7 +732,7 @@ const loadHint = (prefix = '') => hint(`${prefix}Load the ${VIEWS[S.view].label}
 function restart(b) {
   armOrRun(b, 'Re-record clip', 'Tap again: discard this view\'s traces', hasTraces(V()), () => {
     stopPlay(); stopTraceClock(); resetSampleButton(); resetZoom();
-    S.v[S.view] = blank(); S.mode = 'view'; S.calibPts = []; S.roi = null; S.undo = []; S.noSnap = false; S.revealed = false;
+    S.v[S.view] = blank(); delete S.saved[S.view]; S.mode = 'view'; S.calibPts = []; S.roi = null; S.undo = []; S.noSnap = false; S.revealed = false;
     loadHint(`${VIEWS[S.view].label} clip discarded. `); render();
     $('hint').scrollIntoView({ block: 'start', behavior: 'smooth' });
   });
@@ -841,6 +868,7 @@ $('bNewCase').onclick = e => {
     stopPlay(); stopTraceClock(); resetSampleButton(); resetZoom();
     if (Object.values(S.v).some(v => v.stage === 'camera')) stopCamera($('vid'));
     for (const id of Object.keys(VIEWS)) S.v[id] = blank();
+    S.saved = {};
     S.mode = 'view'; S.calibPts = []; S.roi = null; S.undo = []; S.noSnap = false; S.showMotion = false; S.lastSnap = null;
     S.estimate = ''; S.revealed = false;
     store.set('case', store.get('case', 1) + 1);
