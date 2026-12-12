@@ -11,6 +11,8 @@ import { homography, applyH, warpGray } from '../js/warp.js';
 import { DEMO, DEMO_TRUTH, demoTrace, makeDemo } from '../js/synth.js';
 import { autoEdEs } from '../js/autoEdEs.js';
 import { drawingToTrace } from '../js/drawSnap.js';
+import { trackBeat } from '../js/track.js';
+import { proposeOther, traceSeed } from '../js/propose.js';
 
 const rows = [];
 const check = (name, got, want, tol) => rows.push({ name, got, want, ok: Math.abs(got - want) <= tol, tol });
@@ -80,6 +82,29 @@ for (const v of ['me4c', 'me2c', 'tg']) {
   rows.push({ name: 'Drawing becomes 16-24 dots', got: raw.raw.length, want: '16-24', ok: raw.raw.length >= 16 && raw.raw.length <= 24 });
   check('Drawing kept as drawn (snap off): area vs drawn loop (%)', (G.shortAxisProfile(raw.points).area / (truth * 1.12 ** 2) - 1) * 100, 0, 3);
   check('Drawing snapped to the border: area vs truth (%)', (G.shortAxisProfile(sn.points).area / truth - 1) * 100, 0, 3);
+}
+
+// Auto-proposed outline for the other phase (propose.js): exact first trace on the Demo clip, tracked through
+// the beat (track.js), proposal on the true other frame (ED 0, ES 24). Size = TG area / ME single-plane volume.
+{
+  const size = (v, pts) => v === 'tg' ? G.shortAxisProfile(pts).area : G.singlePlaneVolume(G.longAxisProfile(pts));
+  for (const v of ['me4c', 'me2c', 'tg']) {
+    const d = makeDemo(v, { beats: 1 }), kind = v === 'tg' ? 'short' : 'long';
+    for (const [from, to, f0, f1] of [['ed', 'es', 0, 24], ['es', 'ed', 24, 0]]) {
+      const tr = demoTrace(v, from), ref = kind === 'short' ? { radius: Math.sqrt(G.shortAxisProfile(tr).area / Math.PI), phase: from } : null;
+      const track = trackBeat(d.frames, d.w, d.h, kind, traceSeed(kind, tr, f0, ref));
+      const p = proposeOther(d.frames, d.w, d.h, kind, { traced: tr, tracedPhase: from, tracedFrame: f0, target: f1, track, ref });
+      const err = p.ok ? (size(v, p.points) / size(v, demoTrace(v, to)) - 1) * 100 : NaN;
+      rows.push({ name: `Proposed ${to.toUpperCase()} outline from the ${from.toUpperCase()} trace, ${v} demo: size vs truth (%)`, got: p.ok ? `${err.toFixed(1)}% (${p.gate}, ${p.source})` : 'declined: ' + p.why, want: 'within ±10%', ok: p.ok && Math.abs(err) <= 10 });
+    }
+  }
+  const d = makeDemo('tg', { beats: 1 }), tr = demoTrace('tg', 'ed');
+  const flat = d.frames.map((f, i) => i === 24 ? new Uint8Array(f.length).fill(60) : f);    // featureless ES frame
+  const pf = proposeOther(flat, d.w, d.h, 'short', { traced: tr, tracedPhase: 'ed', tracedFrame: 0, target: 24, track: null });
+  rows.push({ name: 'Proposal declines a frame with no border (fallback to tap / trace)', got: pf.ok ? 'proposed' : 'declined: ' + pf.why, want: 'declined', ok: !pf.ok });
+  const tiny = tr.map(q => ({ x: 180 + (q.x - 180) * 0.3, y: 180 + (q.y - 180) * 0.3 }));   // "ED" trace far smaller than the ES cavity
+  const ps = proposeOther(d.frames, d.w, d.h, 'short', { traced: tiny, tracedPhase: 'ed', tracedFrame: 0, target: 24, track: null });
+  rows.push({ name: 'Proposal declines an ES outline bigger than the ED trace', got: ps.ok ? 'proposed' : 'declined: ' + ps.why, want: 'declined', ok: !ps.ok });
 }
 
 const t = document.getElementById('t');

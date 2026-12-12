@@ -3,7 +3,7 @@
 // to the share sheet (Save to Files) or a download, by the user's own tap.
 import { pngGray, zipStore } from './zip.js';
 
-export const APP_VERSION = 'efcalc-v8';           // keep equal to CACHE in sw.js
+export const APP_VERSION = 'efcalc-v23';          // keep equal to CACHE in sw.js (the coordinator bumps both)
 export const SAMPLE_FORMAT = 'efcalc-sample/1';
 export const NEIGHBOR_OFFSETS = [-2, -1, 1, 2];    // extra unlabelled frames around ED and ES (context for the model)
 
@@ -42,6 +42,7 @@ export async function buildSample({ viewId, view, caseId, source, meta }) {
       drags: m.drags || 0,
       secondsToTrace: r2(m.seconds || 0),
       snap: m.snap || null,
+      autoProposed: !!m.auto,
       neighbors,
     });
   }

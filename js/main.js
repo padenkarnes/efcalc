@@ -9,6 +9,7 @@ import { snapLongAxis } from './snapLong.js';
 import { drawingToTrace } from './drawSnap.js';
 import { trackBeat } from './track.js';
 import { autoEdEs } from './autoEdEs.js';
+import { proposeOther, traceSeed } from './propose.js';
 import { buildSample, deliver, randomId } from './sample.js';
 
 const $ = id => document.getElementById(id);
@@ -18,9 +19,17 @@ const VIEWS = {
   tg:   { label: 'TG SAX', kind: 'short', angle: '0–20°, mid-papillary' },
 };
 const blank = () => ({ stage: 'empty', raw: null, quad: null, img: null, cur: 0, ed: null, es: null,
-  tr: { ed: [], es: [] }, k: null, demo: false, curve: null, motion: null, stats: '', meta: blankMeta() });
+  tr: { ed: [], es: [] }, k: null, demo: false, curve: null, motion: null, stats: '', meta: blankMeta(), track: null });
 // Per-phase notes for training samples: snap proposal, snap gate, drag count, seconds spent tracing.
-function blankMeta() { return { ed: { proposal: null, snap: null, drags: 0, seconds: 0 }, es: { proposal: null, snap: null, drags: 0, seconds: 0 } }; }
+// auto = the outline was proposed by the app from the other phase's trace (propose.js), not tapped or drawn;
+// edited = the user changed that proposal before Done (set at Done and when saving).
+function blankMeta() {
+  const m = () => ({ proposal: null, snap: null, drags: 0, seconds: 0, auto: false, edited: false });
+  return { ed: m(), es: m() };
+}
+const samePts = (a, b) => !!a && !!b && a.length === b.length && a.every((p, i) => Math.abs(p.x - b[i].x) < 1e-6 && Math.abs(p.y - b[i].y) < 1e-6);
+// Forget an auto-proposal on this phase (Clear, Undo back to empty, a new drawing or snap replaces it).
+function dropAuto(v, w) { if (v.meta[w].auto) Object.assign(v.meta[w], { auto: false, edited: false, proposal: null, snap: null }); }
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem('efcalc.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -372,7 +381,7 @@ function commitDrawing(v, stroke, redo) {
   S.lastDraw = { stroke, result: JSON.stringify(pts) };
   S.lastSnap = r.gate ? { gate: r.gate, confidence: +r.confidence.toFixed(2), draw: true } : null;
   // A drawing is the user's own trace: only a snap that was applied counts as a proposal / gate.
-  Object.assign(v.meta[S.which], { snap: r.snapped ? { ...S.lastSnap } : null, proposal: r.snapped ? pts.map(p => ({ ...p })) : null });
+  Object.assign(v.meta[S.which], { snap: r.snapped ? { ...S.lastSnap } : null, proposal: r.snapped ? pts.map(p => ({ ...p })) : null, auto: false, edited: false });
   const gapNote = r.gapFrac > 0.2 ? ' The loop didn\'t reach its start, so the ends were joined with a straight line: check that side.' : '';
   hint(!S.drawSnap ? `${ph}: your drawing is now ${pts.length} dots, kept as drawn. Drag any dot or the line to adjust, or draw again. Then Done.${gapNote}`
     : !r.snapped ? `${ph}: no clear border near your drawing, so it is kept as drawn. Drag dots to adjust, or draw again. Then Done.${gapNote}`
@@ -443,7 +452,7 @@ function busy(t) { $('busy').hidden = !t; $('busyText').textContent = t || ''; }
 
 async function afterCapture(raw) {
   const v = V(); resetZoom();
-  v.raw = raw; v.stage = 'quad'; v.cur = 0; v.img = null; v.tr = { ed: [], es: [] }; v.meta = blankMeta(); v.ed = v.es = null; v.curve = null; v.k = null;
+  v.raw = raw; v.stage = 'quad'; v.cur = 0; v.img = null; v.tr = { ed: [], es: [] }; v.meta = blankMeta(); v.ed = v.es = null; v.curve = null; v.k = null; v.track = null;
   const box = raw.demo ? null : movingBox(motionMap(raw.frames, raw.w, raw.h), raw.w, raw.h);
   const W = raw.w - 1, H = raw.h - 1;
   v.quad = box || [{ x: W * 0.04, y: H * 0.04 }, { x: W * 0.96, y: H * 0.04 }, { x: W * 0.96, y: H * 0.96 }, { x: W * 0.04, y: H * 0.96 }];
@@ -461,7 +470,7 @@ async function straighten(whole) {
     catch (err) { busy(); hint('Could not straighten: ' + err.message + '. Move the corners apart and try again.'); return; }
     busy();
   }
-  v.stage = 'ready'; v.cur = 0; v.tr = { ed: [], es: [] }; v.meta = blankMeta(); v.ed = v.es = null; v.curve = null; v.k = null; S.mode = 'view'; resetZoom();
+  v.stage = 'ready'; v.cur = 0; v.tr = { ed: [], es: [] }; v.meta = blankMeta(); v.ed = v.es = null; v.curve = null; v.k = null; v.track = null; S.mode = 'view'; resetZoom();
   v.motion = motionMap(v.img.frames, v.img.w, v.img.h);
   const st = raw.stats, f0 = v.img.frames[0];
   v.stats = `${st.unique} unique frames of ${st.raw} captured${st.missed ? ` (${st.missed} skipped by the phone)` : ''} · ${st.fps.toFixed(0)} fps effective · ${st.seconds.toFixed(1)} s · ` +
@@ -479,7 +488,7 @@ function autoSuggest(v, prefix = '') {
   if (v.stage !== 'ready' || !v.img || (v.ed !== null && v.es !== null)) return;
   let r = null;
   try { r = autoEdEs(v.img.frames, v.img.w, v.img.h, Object.keys(S.v).find(id => S.v[id] === v), { fps: v.raw?.stats?.fps || 0 }); } catch { r = null; }
-  const manual = 'Step to end-diastole and tap "Set ED here", then to end-systole and "Set ES here".';
+  const manual = 'Step to end-diastole (largest LV) and tap "Use as ED", then to end-systole (smallest LV) and "Use as ES".';
   const shown = V() === v;                                  // the user may have switched view meanwhile
   if (!r || !r.ok) {
     if (shown) { hint(prefix + `No automatic ED/ES suggestion (${r ? r.reason : 'the check failed'}). ${manual}`); render(); }
@@ -490,7 +499,7 @@ function autoSuggest(v, prefix = '') {
   if (v.es === null) { v.es = r.es; v.auto.es = 'auto'; }
   v.curve = r.curve; v.cur = v.ed;
   if (shown) {
-    hint(prefix + `Suggested ED frame ${v.ed + 1} and ES frame ${v.es + 1} (largest and smallest LV, found automatically). Step ±1 to check, then Set ED here / Set ES here to move them. Then Trace ED.`);
+    hint(prefix + `ED frame ${v.ed + 1} and ES frame ${v.es + 1} found automatically (largest and smallest LV). Tap the ED / ES chips to see them. To change one, step to another frame and tap "Use as ED" or "Use as ES". Then Trace ED.`);
     render();
   }
 }
@@ -513,7 +522,7 @@ function startTrace(which) {
   const v = V(), ph = which.toUpperCase();
   stopPlay();
   if (v[which] === null) {
-    hint(`First pick the ${ph} frame: step to ${which === 'ed' ? 'end-diastole (largest LV)' : 'end-systole (smallest LV)'} and tap "Set ${ph} here". Then tap Trace ${ph}.`);
+    hint(`First pick the ${ph} frame: step to ${which === 'ed' ? 'end-diastole (largest LV)' : 'end-systole (smallest LV)'} and tap "Use as ${ph}". Then tap Trace ${ph}.`);
     render(); return;
   }
   v.cur = v[which];
@@ -548,7 +557,7 @@ function finishRoi() {
   v.curve = sug ? sug.curve : curve;
   if (!sug) { hint('No clear beat in that box. Make the box bigger so it covers where the walls move, or set ED and ES by hand.'); return; }
   v.ed = sug.ed; v.es = sug.es; v.cur = sug.ed; v.auto = { ed: 'box', es: 'box' };
-  hint(`Suggested ED frame ${sug.ed + 1} and ES frame ${sug.es + 1} (largest and smallest blood pool in the box). Check them: step ±1 frame and re-set if needed.`);
+  hint(`Suggested ED frame ${sug.ed + 1} and ES frame ${sug.es + 1} (largest and smallest blood pool in the box). Check them: step ±1 frame, and "Use as ED" / "Use as ES" to move one.`);
 }
 
 // ---------- results ----------
@@ -641,8 +650,15 @@ function saveBeat(res) {
   if (!rows.length) return;
   const log = store.get('log', []), caseId = store.get('case', 1), now = new Date();
   const t = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-  for (const r of rows) log.push({ c: caseId, t, kind: r.kind, v: +r.value.toFixed(2),
-    est: S.estimate === '' || !r.kind.includes('EF') ? null : +S.estimate });
+  // auto: traces in this result that the app proposed (propose.js), e.g. "tg-es" (kept as proposed) or
+  // "tg-es edited" (the user moved dots). Omitted when every trace was the user's own.
+  const autoOf = r => r.views.flatMap(id => ['ed', 'es'].filter(w => S.v[id].meta[w].auto)
+    .map(w => `${id}-${w}${samePts(S.v[id].meta[w].proposal, S.v[id].tr[w]) ? '' : ' edited'}`));
+  for (const r of rows) {
+    const a = autoOf(r);
+    log.push({ c: caseId, t, kind: r.kind, v: +r.value.toFixed(2),
+      est: S.estimate === '' || !r.kind.includes('EF') ? null : +S.estimate, ...(a.length ? { auto: a } : {}) });
+  }
   store.set('log', log);
   for (const r of res) for (const id of r.views) S.saved[id] = traceStamp(id);
   hint('Saved. Trace another beat for the average.');
@@ -683,9 +699,16 @@ function render() {
     $('scrub').max = v.img.frames.length - 1;
     updateFrameLabel();
     $('bPlay').textContent = S.playTimer ? '❚❚ Pause' : '▶ Play';
-    const sugg = w => (v.auto?.[w] ? ' (suggested)' : '');
-    $('cEd').textContent = v.ed === null ? 'ED –' : `ED: frame ${v.ed + 1}${sugg('ed')}`;
-    $('cEs').textContent = v.es === null ? 'ES –' : `ES: frame ${v.es + 1}${sugg('es')}`;
+    // Frame chips: tap to jump there. "Use as ED / ES" only appears once the shown frame is neither.
+    const sugg = w => (v.auto?.[w] ? ' (auto)' : '');
+    for (const w of ['ed', 'es']) {
+      const c = $(w === 'ed' ? 'cEd' : 'cEs'), W = w.toUpperCase();
+      c.textContent = v[w] === null ? `${W} · not set` : `${W} · frame ${v[w] + 1}${sugg(w)}`;
+      c.classList.toggle('here', v[w] !== null && v.cur === v[w]);
+      c.disabled = v[w] === null;
+    }
+    $('useRow').hidden = S.mode === 'trace' || !!S.playTimer || v.cur === v.ed || v.cur === v.es;
+    $('useLbl').textContent = `Frame ${v.cur + 1}:`;
     $('traceStart').hidden = S.mode === 'trace';
     $('traceTools').hidden = S.mode !== 'trace';
     const done = w => v.tr[w].length >= 3;
@@ -704,7 +727,7 @@ function render() {
     if (S.mode === 'trace') {
       const sn = v.meta[S.which].snap, gl = { green: 'border found', amber: 'check every dot', red: 'not found, trace by hand' };
       $('traceLbl').innerHTML = `Tracing ${S.which.toUpperCase()} on frame ${v[S.which] + 1}` +
-        (sn ? ` <span class="gate ${sn.gate}">Snap: ${gl[sn.gate]}</span>` : '');
+        (sn ? ` <span class="gate ${sn.gate}">${v.meta[S.which].auto ? 'Proposed' : 'Snap'}: ${gl[sn.gate]}</span>` : '');
     }
     // While tracing, hide the frame controls (the trace is tied to its frame) so Undo / Clear / Done sit right under the image.
     for (const id of ['transport', 'scrubRow', 'frameLbl', 'setRow', 'clipRow']) $(id).hidden = S.mode === 'trace';
@@ -792,17 +815,41 @@ $('scrub').oninput = e => { stopPlay(); setFrame(+e.target.value); };
 $('bPrev').onclick = () => { stopPlay(); setFrame(V().cur - 1); };
 $('bNext').onclick = () => { stopPlay(); setFrame(V().cur + 1); };
 $('bPlay').onclick = togglePlay;
-$('bSetEd').onclick = () => { const v = V(); v.ed = v.cur; if (v.auto) v.auto.ed = null; S.revealed = false; if (v.tr.ed.length) hint('ED moved. Check the ED trace still fits this frame.'); render(); };
-$('bSetEs').onclick = () => { const v = V(); v.es = v.cur; if (v.auto) v.auto.es = null; S.revealed = false; if (v.tr.es.length) hint('ES moved. Check the ES trace still fits this frame.'); render(); };
+// "Use as ED / ES": move that phase to the frame on screen. An auto-proposed outline the user hasn't changed
+// moves with it (re-proposed on the new frame); any other trace stays and the user is asked to check it.
+function useFrameAs(w) {
+  const v = V(), W = w.toUpperCase(), other = w === 'ed' ? 'es' : 'ed';
+  stopPlay();
+  v[w] = v.cur; if (v.auto) v.auto[w] = null; S.revealed = false;
+  if (v.tr[w].length) {
+    const m = v.meta[w];
+    if (m.auto && samePts(m.proposal, v.tr[w]) && v.tr[other].length >= 3) {
+      const p = proposeFor(v, w);
+      if (p.ok) { applyProposal(v, w, p); hint(`${W} is now frame ${v.cur + 1}. The proposed ${W} outline was redrawn on this frame: tap "✓ ${W} traced · edit" to check it.`); }
+      else hint(`${W} is now frame ${v.cur + 1}, but no outline could be proposed here, so the ${W} trace is from the old frame: tap "✓ ${W} traced · edit", Clear, and trace it.`);
+    } else hint(`${W} is now frame ${v.cur + 1}. Your ${W} trace was drawn on the old frame: tap "✓ ${W} traced · edit" to check it still fits.`);
+  } else {
+    const next = v.ed === null ? 'Now pick the ED frame.' : v.es === null ? 'Now pick the ES frame.' : !v.tr.ed.length && !v.tr.es.length ? 'Then Trace ED.' : `Then Trace ${W}.`;
+    hint(`${W} is now frame ${v.cur + 1}. ${next}`);
+  }
+  render();
+}
+$('bSetEd').onclick = () => useFrameAs('ed');
+$('bSetEs').onclick = () => useFrameAs('es');
 $('cEd').onclick = () => { const v = V(); if (v.ed !== null) setFrame(v.ed); };
 $('cEs').onclick = () => { const v = V(); if (v.es !== null) setFrame(v.es); };
 $('bTraceEd').onclick = () => startTrace('ed');
 $('bTraceEs').onclick = () => startTrace('es');
 $('bUndo').onclick = () => {
-  if (S.undo.length) V().tr[S.which] = JSON.parse(S.undo.pop());
-  S.revealed = false; updateTraceHint(); render();
+  const v = V(), wasAuto = v.meta[S.which].auto;
+  if (S.undo.length) v.tr[S.which] = JSON.parse(S.undo.pop());
+  S.revealed = false;
+  if (!v.tr[S.which].length) { dropAuto(v, S.which); S.noSnap = false; }
+  updateTraceHint();
+  if (wasAuto && !v.meta[S.which].auto) hint('Proposed outline removed. ' + $('hint').textContent);
+  render();
 };
-$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
+$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null, auto: false, edited: false }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
 // TG: snap the freehand drawing to the border, or keep it as drawn. Flipping it re-does the last drawing if untouched.
 $('cDrawSnap').onchange = e => {
   S.drawSnap = e.target.checked; store.set('drawSnap', S.drawSnap);
@@ -815,17 +862,83 @@ $('bDone').onclick = () => {
   const other = S.which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
   stopTraceClock(); S.mode = 'view';
   if (v.auto) v.auto[S.which] = null;          // tracing on the suggested frame accepts it
+  const m = v.meta[S.which];
+  if (m.auto) m.edited = !samePts(m.proposal, v.tr[S.which]);
   if (v.tr[other].length >= 3) {
     hint('Both traces done for this view. See Results below, or switch view at the top.');
-  } else if (v[other] !== null && !v.auto?.[other]) {   // the user set the other frame: keep it
-    startTrace(other);                       // go straight to the other phase
-    hint(`Now ${OT} (frame ${v[other] + 1}) · ` + $('hint').textContent.replace(/^[A-Z]{2}(: | · )/, ''));
-    return;
-  } else if (!suggestFromTrace(true)) {      // the other frame isn't set (or is only a suggestion): suggest it from this trace
-    hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}.`);
+  } else if (!proposeNext(S.which)) {
+    hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Use as ${OT}", then Trace ${OT}.`);
   }
   render();
 };
+// After the first phase's Done: follow the trace through the beat (track.js), pick the other phase's frame
+// (unless the user set it), then go straight to tracing that phase with a PROPOSED outline already drawn
+// (propose.js), or, if none can be proposed, the usual tap / trace. Returns false if there is nothing to follow.
+function proposeNext(which) {
+  const v = V(), other = which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase(), WT = which.toUpperCase();
+  if (!v.img || v.tr[which].length < 3 || v[which] === null) return false;
+  const long = VIEWS[S.view].kind === 'long', kind = long ? 'long' : 'short';
+  const userSet = v[other] !== null && !v.auto?.[other];
+  busy(userSet ? `Proposing the ${OT} outline…` : `Finding ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}…`);
+  setTimeout(() => {                                     // let the message paint first
+    if (V() !== v || v.stage !== 'ready' || S.mode === 'trace') { busy(); return; }   // the user moved on meanwhile
+    let r = null;
+    try { r = trackBeat(v.img.frames, v.img.w, v.img.h, kind, traceSeed(kind, v.tr[which], v[which], long ? null : sizeRef(v, which))); } catch { r = null; }
+    const ok = r && r.ed !== null && r.es !== null && r.gate !== 'red';
+    const prev = v.auto?.[other] && v[other] !== null ? v[other] : null;   // the automatic guess, if any
+    let frameNote;
+    if (ok) {
+      const mx = Math.max(...r.smooth.filter(Number.isFinite)) || 1;
+      v.curve = r.smooth.map(a => Number.isFinite(a) ? a / mx : 0);
+    }
+    if (userSet) frameNote = `Frame ${v[other] + 1} is the one you set.`;
+    else if (ok) {
+      const was = prev === null ? '' : prev === r[other] ? ', matching the automatic pick' : ` (the automatic pick was ${prev + 1})`;
+      v[other] = r[other]; v.auto ||= { ed: null, es: null }; v.auto[other] = 'trace';
+      frameNote = `Frame ${r[other] + 1} found by following your ${WT} trace${r.gate === 'amber' ? ' (low confidence)' : ''}${was}.`;
+    } else if (prev !== null) frameNote = `Frame ${prev + 1} is the automatic pick (the app couldn't follow your trace through the beat to check it).`;
+    else {
+      busy();
+      hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Use as ${OT}", then Trace ${OT}. (The app couldn't follow the border through the beat to find it.)`);
+      return render();
+    }
+    v.track = { res: r, which, frame: v[which] };    // kept so a moved frame can be re-proposed
+    S.revealed = false;
+    startTrace(other);
+    const p = proposeFor(v, other);
+    busy();
+    const doubt = ok && r[which] !== v[which] ? ` The ${which === 'ed' ? 'largest' : 'smallest'} LV looks like frame ${r[which] + 1}, not ${v[which] + 1}: check ${WT} too.` : '';
+    if (p.ok) {
+      applyProposal(v, other, p);
+      hint(`${OT} outline proposed from your ${WT} trace: ` +
+        (p.gate === 'green' ? 'check it and drag any dot that is off, then Done.' : 'some wall was faint, so check every dot and drag onto the border, then Done.') +
+        ` Undo or Clear to trace it yourself. ${frameNote}${doubt}`);
+    } else {
+      const how = $('hint').textContent.replace(/^[A-Z]{2}(: | · )/, '');
+      hint(`No ${OT} outline proposed (${p.why}), so trace it yourself: ${how} ${frameNote}${doubt}`);
+    }
+    render();
+  }, 30);
+  return true;
+}
+// Propose phase w's outline on its frame from the other phase's finished trace, using the last tracking run.
+function proposeFor(v, w) {
+  const from = w === 'ed' ? 'es' : 'ed', long = VIEWS[S.view].kind === 'long';
+  const t = v.track && v.track.which === from && v.track.frame === v[from] ? v.track.res : null;
+  try {
+    return proposeOther(v.img.frames, v.img.w, v.img.h, long ? 'long' : 'short',
+      { traced: v.tr[from], tracedPhase: from, tracedFrame: v[from], target: v[w], track: t, ref: long ? null : sizeRef(v, from) });
+  } catch (err) { return { ok: false, why: 'error: ' + err.message }; }
+}
+// Put a proposal on phase w as an editable trace. Undo right after removes it (back to tap / trace).
+function applyProposal(v, w, p) {
+  const pts = p.points.map(q => ({ x: Math.max(0, Math.min(v.img.w - 1, q.x)), y: Math.max(0, Math.min(v.img.h - 1, q.y)) }));
+  if (S.mode === 'trace' && S.which === w) { S.undo = [JSON.stringify([])]; S.noSnap = false; S.lastDraw = null; }
+  v.tr[w] = pts; S.revealed = false;
+  const snap = { gate: p.gate, confidence: Number.isFinite(p.confidence) ? +p.confidence.toFixed(2) : null, auto: true, from: w === 'ed' ? 'es' : 'ed', method: p.source };
+  S.lastSnap = snap;
+  Object.assign(v.meta[w], { proposal: pts.map(q => ({ ...q })), snap, auto: true, edited: false });
+}
 // TG SAX size prior for the snap: the equivalent radius of this view's finished trace at phase `ph`
 // (null if there isn't one). Keeps the small ES loop from collapsing onto the papillary muscles.
 function sizeRef(v, ph) {
@@ -836,16 +949,12 @@ function sizeRef(v, ph) {
 }
 // ED/ES from a finished trace: follow the snapped border through the beat, then set the OTHER phase
 // (never moves the frame the user traced). Returns false when there is no trace to start from.
-function suggestFromTrace(auto) {
+// Used by More tools → Suggest ED/ES; after Done the app uses proposeNext() instead (frame + outline).
+function suggestFromTrace() {
   const v = V(), which = v.tr.ed.length >= 3 && v.ed !== null ? 'ed' : v.tr.es.length >= 3 && v.es !== null ? 'es' : null;
   if (!which || !v.img) return false;
   const pts = v.tr[which], long = VIEWS[S.view].kind === 'long', other = which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
-  let seed;
-  if (long) {
-    const A = pts[0], B = pts[pts.length - 1], M = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
-    const apex = pts.reduce((a, q) => Math.hypot(q.x - M.x, q.y - M.y) > Math.hypot(a.x - M.x, a.y - M.y) ? q : a);
-    seed = { frame: v[which], hingeA: A, hingeB: B, apex };
-  } else seed = { frame: v[which], center: G.shortAxisProfile(pts)?.centroid || { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length }, ref: sizeRef(v, which) };
+  const seed = traceSeed(long ? 'long' : 'short', pts, v[which], long ? null : sizeRef(v, which));
   busy(`Finding ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}…`);
   setTimeout(() => {                                     // let the message paint first
     let r = null;
@@ -853,12 +962,7 @@ function suggestFromTrace(auto) {
     busy();
     const prev = v.auto?.[other] && v[other] !== null ? v[other] : null;   // the automatic guess, if any
     if (!r || r.ed === null || r.es === null || r.gate === 'red') {
-      if (auto && prev !== null) {
-        hint(`${OT}: kept the automatic suggestion, frame ${prev + 1} (the app couldn't follow the border through the beat to check it). Step ±1 to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV, then Trace ${OT}.`);
-        v.cur = prev; return render();
-      }
-      hint(auto ? `Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}. (The app couldn't follow the border through the beat to suggest it.)`
-        : 'Could not follow the border through the beat. Set ED and ES by hand, or drag a box over the LV (More tools → Suggest ED/ES with no trace).');
+      hint('Could not follow the border through the beat. Pick ED and ES by hand ("Use as ED" / "Use as ES"), or drag a box over the LV (More tools → Suggest ED/ES with no trace).');
       return render();
     }
     const mx = Math.max(...r.smooth.filter(Number.isFinite)) || 1;
@@ -868,12 +972,12 @@ function suggestFromTrace(auto) {
     const low = r.gate === 'amber' ? ' (low confidence)' : '';
     const doubt = r[which] !== v[which] ? ` The ${which === 'ed' ? 'largest' : 'smallest'} LV looks like frame ${r[which] + 1}, not ${v[which] + 1}: check ${which.toUpperCase()} too.` : '';
     const was = prev === null ? '' : prev === r[other] ? ' (the automatic guess agrees)' : ` (replaces the automatic guess, frame ${prev + 1})`;
-    hint(`Suggested ${OT} frame ${r[other] + 1}${low}, from following your trace through the beat${was}. Step ±1 frame to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV, then Trace ${OT}.${doubt}`);
+    hint(`Suggested ${OT} frame ${r[other] + 1}${low}, from following your trace through the beat${was}. Step ±1 frame to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV ("Use as ${OT}" moves it), then Trace ${OT}.${doubt}`);
     render();
   }, 30);
   return true;
 }
-$('bSuggest').onclick = () => { stopPlay(); if (suggestFromTrace(false)) return; S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV that reaches past the inner edge of the walls (where they move).'); render(); };
+$('bSuggest').onclick = () => { stopPlay(); if (suggestFromTrace()) return; S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV that reaches past the inner edge of the walls (where they move).'); render(); };
 $('bCalib').onclick = () => { stopPlay(); S.mode = 'calib'; S.calibPts = []; hint('Tap two marks on the depth scale a known distance apart (for volumes only; EF does not need this).'); render(); };
 $('bCalibSet').onclick = () => {
   const cm = parseFloat($('calibCm').value), [a, b] = S.calibPts, px = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;

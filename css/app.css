@@ -102,6 +102,13 @@ input[type=number] { width: 5.5em; }
 .file { position: relative; overflow: hidden; }
 .file input { position: absolute; inset: 0; opacity: 0; font-size: 100px; cursor: pointer; }
 .chip { min-height: 36px; border-radius: 18px; border: 1px solid var(--line); background: transparent; color: var(--mute); padding: 0 12px; font-size: 14px; }
+/* ED / ES frame chips: tap to jump to that frame; filled when the shown frame is that phase. */
+#setRow .chip { min-height: 44px; border-radius: 22px; padding: 0 16px; font-size: 15px; flex: 1 1 0; }
+.chip.ed { border-color: var(--ed); color: var(--ed); }
+.chip.es { border-color: var(--es); color: var(--es); }
+.chip.ed.here { background: var(--ed); color: #04121d; font-weight: 600; }
+.chip.es.here { background: var(--es); color: #1d1204; font-weight: 600; }
+#useRow .btn { flex: 1 1 0; }
 .small { font-size: 13.5px; color: var(--mute); margin: 2px 0; }
 .tools summary { min-height: 40px; display: flex; align-items: center; color: var(--mute); cursor: pointer; }
 .tools .row { margin: 6px 0; }
