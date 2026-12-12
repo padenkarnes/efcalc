@@ -7,6 +7,7 @@ import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
 import { snapShortAxis } from './snap.js';
 import { snapLongAxis } from './snapLong.js';
 import { trackBeat } from './track.js';
+import { autoEdEs } from './autoEdEs.js';
 import { buildSample, deliver, randomId } from './sample.js';
 
 const $ = id => document.getElementById(id);
@@ -413,9 +414,33 @@ async function straighten(whole) {
   const st = raw.stats, f0 = v.img.frames[0];
   v.stats = `${st.unique} unique frames of ${st.raw} captured${st.missed ? ` (${st.missed} skipped by the phone)` : ''} · ${st.fps.toFixed(0)} fps effective · ${st.seconds.toFixed(1)} s · ` +
     `sharpness ${sharpness(f0, v.img.w, v.img.h).toFixed(0)} · glare ${(clippedFraction(f0) * 100).toFixed(1)}%`;
-  if (st.fps && st.fps < 25) hint(`Only ${st.fps.toFixed(0)} distinct frames per second: ED/ES timing will be coarse. Film at 60 fps if you can.`);
-  else hint('Step to end-diastole and tap "Set ED here", then to end-systole and "Set ES here". Or try More tools → Suggest ED/ES.');
-  render();
+  v.auto = { ed: null, es: null };
+  const lowFps = st.fps && st.fps < 25 ? `Only ${st.fps.toFixed(0)} distinct frames per second: ED/ES timing will be coarse. Film at 60 fps if you can. ` : '';
+  hint(lowFps + 'Looking for the ED and ES frames…');
+  render(); busy('Finding the ED and ES frames…');
+  setTimeout(() => { try { autoSuggest(v, lowFps); } finally { busy(); } }, 30);        // let the straightened image paint first
+}
+
+// Automatic ED/ES with no trace or box (autoEdEs.js). Only fills frames that are still empty, so it
+// never overwrites a frame the user set. Marks them as suggestions (v.auto) until the user sets or traces them.
+function autoSuggest(v, prefix = '') {
+  if (v.stage !== 'ready' || !v.img || (v.ed !== null && v.es !== null)) return;
+  let r = null;
+  try { r = autoEdEs(v.img.frames, v.img.w, v.img.h, Object.keys(S.v).find(id => S.v[id] === v), { fps: v.raw?.stats?.fps || 0 }); } catch { r = null; }
+  const manual = 'Step to end-diastole and tap "Set ED here", then to end-systole and "Set ES here".';
+  const shown = V() === v;                                  // the user may have switched view meanwhile
+  if (!r || !r.ok) {
+    if (shown) { hint(prefix + `No automatic ED/ES suggestion (${r ? r.reason : 'the check failed'}). ${manual}`); render(); }
+    return;
+  }
+  v.auto ||= { ed: null, es: null };
+  if (v.ed === null) { v.ed = r.ed; v.auto.ed = 'auto'; }
+  if (v.es === null) { v.es = r.es; v.auto.es = 'auto'; }
+  v.curve = r.curve; v.cur = v.ed;
+  if (shown) {
+    hint(prefix + `Suggested ED frame ${v.ed + 1} and ES frame ${v.es + 1} (largest and smallest LV, found automatically). Step ±1 to check, then Set ED here / Set ES here to move them. Then Trace ED.`);
+    render();
+  }
 }
 
 function setFrame(i) {
@@ -469,7 +494,7 @@ function finishRoi() {
   const curve = roiCurve(v.img.frames, v.img.w, r), sug = suggestEdEs(curve);
   v.curve = sug ? sug.curve : curve;
   if (!sug) { hint('No clear beat in that box. Make the box bigger so it covers where the walls move, or set ED and ES by hand.'); return; }
-  v.ed = sug.ed; v.es = sug.es; v.cur = sug.ed;
+  v.ed = sug.ed; v.es = sug.es; v.cur = sug.ed; v.auto = { ed: 'box', es: 'box' };
   hint(`Suggested ED frame ${sug.ed + 1} and ES frame ${sug.es + 1} (largest and smallest blood pool in the box). Check them: step ±1 frame and re-set if needed.`);
 }
 
@@ -585,8 +610,9 @@ function render() {
     $('scrub').max = v.img.frames.length - 1;
     updateFrameLabel();
     $('bPlay').textContent = S.playTimer ? '❚❚ Pause' : '▶ Play';
-    $('cEd').textContent = v.ed === null ? 'ED –' : `ED: frame ${v.ed + 1}`;
-    $('cEs').textContent = v.es === null ? 'ES –' : `ES: frame ${v.es + 1}`;
+    const sugg = w => (v.auto?.[w] ? ' (suggested)' : '');
+    $('cEd').textContent = v.ed === null ? 'ED –' : `ED: frame ${v.ed + 1}${sugg('ed')}`;
+    $('cEs').textContent = v.es === null ? 'ES –' : `ES: frame ${v.es + 1}${sugg('es')}`;
     $('traceStart').hidden = S.mode === 'trace';
     $('traceTools').hidden = S.mode !== 'trace';
     const done = w => v.tr[w].length >= 3;
@@ -691,8 +717,8 @@ $('scrub').oninput = e => { stopPlay(); setFrame(+e.target.value); };
 $('bPrev').onclick = () => { stopPlay(); setFrame(V().cur - 1); };
 $('bNext').onclick = () => { stopPlay(); setFrame(V().cur + 1); };
 $('bPlay').onclick = togglePlay;
-$('bSetEd').onclick = () => { const v = V(); v.ed = v.cur; S.revealed = false; if (v.tr.ed.length) hint('ED moved. Check the ED trace still fits this frame.'); render(); };
-$('bSetEs').onclick = () => { const v = V(); v.es = v.cur; S.revealed = false; if (v.tr.es.length) hint('ES moved. Check the ES trace still fits this frame.'); render(); };
+$('bSetEd').onclick = () => { const v = V(); v.ed = v.cur; if (v.auto) v.auto.ed = null; S.revealed = false; if (v.tr.ed.length) hint('ED moved. Check the ED trace still fits this frame.'); render(); };
+$('bSetEs').onclick = () => { const v = V(); v.es = v.cur; if (v.auto) v.auto.es = null; S.revealed = false; if (v.tr.es.length) hint('ES moved. Check the ES trace still fits this frame.'); render(); };
 $('cEd').onclick = () => { const v = V(); if (v.ed !== null) setFrame(v.ed); };
 $('cEs').onclick = () => { const v = V(); if (v.es !== null) setFrame(v.es); };
 $('bTraceEd').onclick = () => startTrace('ed');
@@ -707,13 +733,14 @@ $('bDone').onclick = () => {
   if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
   const other = S.which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
   stopTraceClock(); S.mode = 'view';
+  if (v.auto) v.auto[S.which] = null;          // tracing on the suggested frame accepts it
   if (v.tr[other].length >= 3) {
     hint('Both traces done for this view. See Results below, or switch view at the top.');
-  } else if (v[other] !== null) {
+  } else if (v[other] !== null && !v.auto?.[other]) {   // the user set the other frame: keep it
     startTrace(other);                       // go straight to the other phase
     hint(`Now ${OT} (frame ${v[other] + 1}) · ` + $('hint').textContent.replace(/^[A-Z]{2}(: | · )/, ''));
     return;
-  } else if (!suggestFromTrace(true)) {      // the other frame isn't set: suggest it from this trace
+  } else if (!suggestFromTrace(true)) {      // the other frame isn't set (or is only a suggestion): suggest it from this trace
     hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}.`);
   }
   render();
@@ -743,7 +770,12 @@ function suggestFromTrace(auto) {
     let r = null;
     try { r = trackBeat(v.img.frames, v.img.w, v.img.h, long ? 'long' : 'short', seed); } catch { r = null; }
     busy();
+    const prev = v.auto?.[other] && v[other] !== null ? v[other] : null;   // the automatic guess, if any
     if (!r || r.ed === null || r.es === null || r.gate === 'red') {
+      if (auto && prev !== null) {
+        hint(`${OT}: kept the automatic suggestion, frame ${prev + 1} (the app couldn't follow the border through the beat to check it). Step ±1 to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV, then Trace ${OT}.`);
+        v.cur = prev; return render();
+      }
       hint(auto ? `Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}. (The app couldn't follow the border through the beat to suggest it.)`
         : 'Could not follow the border through the beat. Set ED and ES by hand, or drag a box over the LV (More tools → Suggest ED/ES with no trace).');
       return render();
@@ -751,9 +783,11 @@ function suggestFromTrace(auto) {
     const mx = Math.max(...r.smooth.filter(Number.isFinite)) || 1;
     v.curve = r.smooth.map(a => Number.isFinite(a) ? a / mx : 0);
     v[other] = r[other]; v.cur = r[other]; S.revealed = false;
+    v.auto ||= { ed: null, es: null }; v.auto[other] = 'trace';     // still a suggestion until set or traced
     const low = r.gate === 'amber' ? ' (low confidence)' : '';
     const doubt = r[which] !== v[which] ? ` The ${which === 'ed' ? 'largest' : 'smallest'} LV looks like frame ${r[which] + 1}, not ${v[which] + 1}: check ${which.toUpperCase()} too.` : '';
-    hint(`Suggested ${OT} frame ${r[other] + 1}${low}. Step ±1 frame to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV, then Trace ${OT}.${doubt}`);
+    const was = prev === null ? '' : prev === r[other] ? ' (the automatic guess agrees)' : ` (replaces the automatic guess, frame ${prev + 1})`;
+    hint(`Suggested ${OT} frame ${r[other] + 1}${low}, from following your trace through the beat${was}. Step ±1 frame to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV, then Trace ${OT}.${doubt}`);
     render();
   }, 30);
   return true;

@@ -8,7 +8,8 @@
 <script type="module">
 import * as G from '../js/geometry.js';
 import { homography, applyH, warpGray } from '../js/warp.js';
-import { DEMO, DEMO_TRUTH, demoTrace } from '../js/synth.js';
+import { DEMO, DEMO_TRUTH, demoTrace, makeDemo } from '../js/synth.js';
+import { autoEdEs } from '../js/autoEdEs.js';
 
 const rows = [];
 const check = (name, got, want, tol) => rows.push({ name, got, want, ok: Math.abs(got - want) <= tol, tol });
@@ -52,6 +53,23 @@ check('Homography maps corner exactly (x)', m.x, 99, 1e-6);
 const img = new Uint8Array(50 * 50).map((_, i) => i % 251);
 const id = warpGray(img, 50, 50, [1, 0, 0, 0, 1, 0, 0, 0, 1], 49, 49);
 check('Identity warp preserves pixels', id[10 * 49 + 10], img[10 * 50 + 10], 0);
+
+// Automatic ED/ES (no trace, no box) on the Demo clips: truth ED frames 0/60, ES frames 24/84.
+const near = (i, arr) => i === null ? Infinity : Math.min(...arr.map(a => Math.abs(a - i)));
+for (const v of ['me4c', 'me2c', 'tg']) {
+  const d = makeDemo(v), r = autoEdEs(d.frames, d.w, d.h, v, { fps: 60 });
+  rows.push({ name: `Auto ED/ES ${v} demo: ED within ±1 frame`, got: r.ok ? `frame ${r.ed}` : 'declined: ' + r.reason, want: '0 or 60', ok: r.ok && near(r.ed, [0, 60]) <= 1 });
+  rows.push({ name: `Auto ED/ES ${v} demo: ES within ±1 frame`, got: r.ok ? `frame ${r.es}` : 'declined', want: '24 or 84', ok: r.ok && near(r.es, [24, 84]) <= 1 });
+  if (v === 'me4c') {
+    let s = 7; const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
+    const shuffled = d.frames.map(f => [rnd(), f]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+    const rs = autoEdEs(shuffled, d.w, d.h, v, { fps: 60 });
+    rows.push({ name: 'Auto ED/ES declines a non-cardiac (shuffled) clip', got: rs.ok ? `offered ED ${rs.ed} ES ${rs.es}` : 'declined', want: 'declined', ok: !rs.ok });
+    const still = d.frames.map((_, i) => d.frames[i % 2]);           // two frames alternating: no beat
+    const rn = autoEdEs(still, d.w, d.h, v, { fps: 60 });
+    rows.push({ name: 'Auto ED/ES declines a clip with no beat', got: rn.ok ? `offered ED ${rn.ed} ES ${rn.es}` : 'declined', want: 'declined', ok: !rn.ok });
+  }
+}
 
 const t = document.getElementById('t');
 t.innerHTML = '<tr><th>Test</th><th>Got</th><th>Expected</th><th></th></tr>' + rows.map(r =>
