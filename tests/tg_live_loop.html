@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TG SAX test loop (synthetic)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #8c8c8c; font: 13px system-ui, sans-serif; }
+  #wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 8px; }
+  canvas { display: block; }
+  #bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; padding: 0 8px; }
+  #bar button, #bar select { background: #1a1a1a; color: #bbb; border: 1px solid #333; border-radius: 6px; padding: 4px 10px; font: inherit; }
+  #bar label { display: flex; gap: 6px; align-items: center; }
+  #answer { color: #e8c35a; min-height: 1.2em; text-align: center; }
+  body.clean #bar, body.clean #answer { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="720" height="700"></canvas>
+  <div id="bar">
+    <select id="mode" title="Which loop to make">
+      <option value="rand" selected>Random FAC (blind)</option>
+      <option value="0.58">Normal (FAC ≈ 58%)</option>
+      <option value="0.42">Mildly reduced (≈ 42%)</option>
+      <option value="0.28">Moderately reduced (≈ 28%)</option>
+      <option value="0.15">Severely reduced (≈ 15%)</option>
+    </select>
+    <button id="regen">New loop</button>
+    <label>HR <input id="hr" type="range" min="45" max="120" value="72"><span id="hrv">72</span></label>
+    <button id="pause">Pause</button>
+    <button id="show">Show answer</button>
+    <button id="fs">Full screen</button>
+    <span>H hides these controls</span>
+  </div>
+  <div id="answer"></div>
+</div>
+<script>
+// Synthetic transgastric mid-papillary short-axis loop with a known FAC, for filming with the phone.
+// Not a real patient. The cavity includes the papillary muscles (the app's convention), so
+// FAC truth = 1 - ESA/EDA computed from the drawn endocardial border.
+const W = 720, H = 700, IW = 720, IH = 560, TOP = 30, NF = 40, NA = 720, ES_FRAME = 15; // ES at t = 0.375
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+
+// Contraction 0 = end-diastole (R wave), 1 = end-systole. Systole, rapid filling, diastasis, atrial kick.
+function phase(t) {
+  if (t < 0.375) return (1 - Math.cos(Math.PI * t / 0.375)) / 2;
+  if (t < 0.625) return 1 - 0.8 * (1 - Math.cos(Math.PI * (t - 0.375) / 0.25)) / 2;
+  if (t < 0.84) return 0.2 - 0.05 * (t - 0.625) / 0.215;
+  return 0.15 * (1 + Math.cos(Math.PI * (t - 0.84) / 0.16)) / 2;
+}
+
+// ---- speckle texture (Rayleigh-like, elongated laterally like real speckle) ----
+const OFF = 120, TW = IW + 2 * OFF, TH = IH + 2 * OFF;
+let TEX;
+function makeTexture(rand) {
+  const n = TW * TH, a = new Float32Array(n), b = new Float32Array(n);
+  for (let i = 0; i < n; i++) { a[i] = rand() - 0.5; b[i] = rand() - 0.5; }
+  const blur = (src, rx, ry) => {
+    const tmp = new Float32Array(n), out = new Float32Array(n);
+    for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++) {
+      let s = 0; for (let k = -rx; k <= rx; k++) { const xx = Math.min(TW - 1, Math.max(0, x + k)); s += src[y * TW + xx]; }
+      tmp[y * TW + x] = s;
+    }
+    for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++) {
+      let s = 0; for (let k = -ry; k <= ry; k++) { const yy = Math.min(TH - 1, Math.max(0, y + k)); s += tmp[yy * TW + x]; }
+      out[y * TW + x] = s;
+    }
+    return out;
+  };
+  const A = blur(a, 3, 1), B = blur(b, 3, 1), T = new Float32Array(n);
+  let m = 0;
+  for (let i = 0; i < n; i++) { T[i] = Math.hypot(A[i], B[i]); m += T[i]; }
+  m /= n; for (let i = 0; i < n; i++) T[i] /= m;
+  return T;
+}
+const tex = (x, y) => {
+  let xi = (x + OFF) | 0, yi = (y + OFF) | 0;
+  xi = xi < 0 ? 0 : xi >= TW ? TW - 1 : xi; yi = yi < 0 ? 0 : yi >= TH ? TH - 1 : yi;
+  return TEX[yi * TW + xi];
+};
+
+// ---- the sector: apex at the top, about 41° half-angle ----
+const APX = IW / 2, APY = -12, HALF = 0.72, DEPTH = IH + 8, PX_PER_CM = 43;
+const GAIN = new Float32Array(IW * IH), DEP = new Float32Array(IW * IH);
+for (let y = 0; y < IH; y++) for (let x = 0; x < IW; x++) {
+  const r = Math.hypot(x - APX, y - APY), a = Math.atan2(x - APX, y - APY), i = y * IW + x;
+  DEP[i] = r;
+  const edge = Math.min(1, (HALF - Math.abs(a)) * 60, (DEPTH - r) / 4);
+  GAIN[i] = edge <= 0 ? 0 : edge * (1 - 0.22 * r / DEPTH);
+}
+
+// ---- one loop: parameters, then NF frames ----
+let P, FRAMES = [];
+function makeParams(mode) {
+  const seed = (Math.random() * 2 ** 32) >>> 0, rand = rng(seed);
+  const fac = mode === 'rand' ? 0.10 + rand() * 0.55 : +mode;
+  const rx = 84 + rand() * 20, ry = rx * (0.88 + rand() * 0.12);
+  const irr = new Float32Array(NA), ph = [rand() * 6.28, rand() * 6.28, rand() * 6.28];
+  for (let k = 0; k < NA; k++) {
+    const th = -Math.PI + (k + 0.5) * 2 * Math.PI / NA;
+    irr[k] = 1 + 0.03 * Math.sin(3 * th + ph[0]) + 0.018 * Math.sin(7 * th + ph[1]) + 0.008 * Math.sin(17 * th + ph[2]);
+  }
+  const t0 = 32 + rand() * 12;
+  return {
+    seed, rand, fac, k: Math.sqrt(1 - fac), rx, ry, t0, irr,
+    Am: Math.PI * ((rx + t0) * (ry + t0) - rx * ry),             // myocardial area, kept constant (wall thickens)
+    cx: IW / 2 + 6 + (rand() - 0.5) * 20, cy: 300 + (rand() - 0.5) * 20,
+    pap: [{ a: -1.15 + (rand() - 0.5) * 0.3, r: 20 + rand() * 5 },   // posteromedial, near the probe
+          { a: 0.75 + (rand() - 0.5) * 0.3, r: 22 + rand() * 5 }],   // anterolateral
+    dx: (rand() - 0.5) * 14, dy: -4 - rand() * 8,                   // whole-heart translation in systole
+  };
+}
+const wallT = (rx, ry, Am) => (-(rx + ry) + Math.sqrt((rx + ry) ** 2 + 4 * Am / Math.PI)) / 2;
+function tables(p) {
+  const rx = P.rx * (1 - p + P.k * p), ry = P.ry * (1 - p + P.k * p), t = wallT(rx, ry, P.Am);
+  const rin = new Float32Array(NA), rout = new Float32Array(NA);
+  for (let k = 0; k < NA; k++) {
+    const th = -Math.PI + (k + 0.5) * 2 * Math.PI / NA, c = Math.cos(th), s = Math.sin(th);
+    rin[k] = rx * ry / Math.hypot(ry * c, rx * s) * P.irr[k];
+    rout[k] = (rx + t) * (ry + t) / Math.hypot((ry + t) * c, (rx + t) * s);
+  }
+  return { rin, rout };
+}
+const COS = new Float32Array(NA), SIN = new Float32Array(NA);
+for (let k = 0; k < NA; k++) { const th = -Math.PI + (k + 0.5) * 2 * Math.PI / NA; COS[k] = Math.cos(th); SIN[k] = Math.sin(th); }
+const area = rin => { let s = 0; for (let k = 0; k < NA; k++) s += rin[k] * rin[k]; return 0.5 * s * 2 * Math.PI / NA; };
+
+function renderFrame(p, f, ED) {
+  const img = new ImageData(IW, IH), d = img.data, T = tables(p), rin = T.rin, rout = T.rout;
+  const cx = P.cx + P.dx * p, cy = P.cy + P.dy * p;
+  const paps = P.pap.map(q => {
+    const a = q.a + 0.05 * p, k = Math.min(NA - 1, ((a + Math.PI) / (2 * Math.PI) * NA) | 0), kE = k;
+    const pr = q.r * (1 + 0.3 * p), rr = rin[k] - pr * 0.55, rrE = ED.rin[kE] - q.r * 0.55;   // rooted in the wall
+    return { x: cx + rr * Math.cos(a), y: cy + rr * Math.sin(a), xE: P.cx + rrE * Math.cos(q.a), yE: P.cy + rrE * Math.sin(q.a), r: pr };
+  });
+  const rvx = P.cx - 140 + 4 * p, rvy = P.cy + 15 + P.dy * p, rvA = 98 * (1 - 0.12 * p), rvB = 100 * (1 - 0.1 * p);
+  const fr = rng(f * 7919 + P.seed);
+  const bx = (fr() * 400) | 0, by = (fr() * 300) | 0;
+  for (let y = 0; y < IH; y++) for (let x = 0; x < IW; x++) {
+    const i = y * IW + x, g = GAIN[i];
+    let v = 0;
+    if (g > 0) {
+      const ex = x - cx, ey = y - cy, r = Math.hypot(ex, ey);
+      let k = ((Math.atan2(ey, ex) + Math.PI) / (2 * Math.PI) * NA) | 0; if (k >= NA) k = NA - 1;
+      const ri = rin[k], ro = rout[k];
+      if (r < ri) {
+        let pap = null;
+        for (const q of paps) if ((x - q.x) ** 2 + (y - q.y) ** 2 < q.r * q.r) pap = q;
+        if (pap) v = 120 * tex(pap.xE + (x - pap.x) / (1 + 0.3 * p), pap.yE + (y - pap.y) / (1 + 0.3 * p));
+        else {
+          const edge = Math.max(0, 1 - (ri - r) / 6);                         // faint trabecular fuzz at the border
+          v = 9 * TEX[((y + by) % TH) * TW + ((x + bx) % TW)] + 40 * edge * edge * tex(x, y);
+        }
+      } else if (r < ro) {
+        const u = (r - ri) / (ro - ri), ref = ED.rin[k] + u * (ED.rout[k] - ED.rin[k]);
+        const spec = 0.5 + 0.5 * Math.abs(SIN[k]);                           // walls parallel to the beam are weaker
+        v = 150 * spec * tex(P.cx + ref * COS[k], P.cy + ref * SIN[k]);
+      } else {
+        const s = (ro - ED.rout[k]) * Math.exp(-(r - ro) / 70), ref = r - s;
+        const tx = P.cx + ref * COS[k], ty = P.cy + ref * SIN[k];
+        const q = ((x - rvx) / rvA) ** 2 + ((y - rvy) / rvB) ** 2;
+        const qw = ((x - rvx) / (rvA + 11)) ** 2 + ((y - rvy) / (rvB + 11)) ** 2;
+        if (q < 1) v = 10 * TEX[((y + by) % TH) * TW + ((x + bx) % TW)];      // RV cavity
+        else if (qw < 1) v = 125 * tex(tx, ty);                                // RV free wall
+        else {
+          const dep = DEP[i], near = dep < 85 ? 95 * Math.sin(Math.PI * Math.max(0, dep - 12) / 73) : 0;
+          const peri = r - ro < 9 ? 70 : 0;                                    // bright pericardium
+          v = (52 + near + peri) * tex(tx, ty);
+        }
+      }
+      v *= g;
+    }
+    v = v > 255 ? 255 : v;
+    d[i * 4] = v; d[i * 4 + 1] = v; d[i * 4 + 2] = v * 1.04 > 255 ? 255 : v * 1.04; d[i * 4 + 3] = 255;
+  }
+  return img;
+}
+
+let truth = null;
+function build() {
+  P = makeParams($('mode').value);
+  TEX = makeTexture(P.rand);
+  const ED = tables(0);
+  FRAMES = [];
+  for (let f = 0; f < NF; f++) FRAMES.push(renderFrame(phase(f / NF), f, ED));
+  const eda = area(ED.rin), esa = area(tables(phase(ES_FRAME / NF)).rin);
+  truth = { eda, esa, fac: (1 - esa / eda) * 100 };
+  setAnswer();
+}
+function setAnswer() {
+  $('answer').textContent = showing && truth
+    ? `True FAC ${truth.fac.toFixed(1)}%  ·  EDA ${(truth.eda / PX_PER_CM ** 2).toFixed(1)} cm²  ·  ESA ${(truth.esa / PX_PER_CM ** 2).toFixed(1)} cm²  (ED = R-wave peak, ES = end of T wave)`
+    : '';
+}
+
+// ---- ECG: R wave at ED (t = 0) ----
+const gs = (t, m, s) => Math.exp(-(((t - m) / s) ** 2) / 2);
+function ecg(t) {
+  t = ((t % 1) + 1) % 1; if (t > 0.5) t -= 1;
+  return gs(t, 0, 0.008) - 0.15 * gs(t, -0.02, 0.006) - 0.25 * gs(t, 0.022, 0.007) + 0.28 * gs(t, 0.27, 0.04) + 0.12 * gs(t, -0.12, 0.022);
+}
+
+let start = performance.now(), paused = false, pauseAt = 0, showing = false, lastIdx = -1, rendering = true;
+function draw(now) {
+  requestAnimationFrame(draw);
+  if (rendering) return;
+  const el = (paused ? pauseAt : now - start) / 1000, period = 60 / +$('hr').value;
+  const beats = el / period, idx = Math.floor((beats % 1) * NF);
+  if (idx !== lastIdx) {
+    lastIdx = idx;
+    ctx.putImageData(FRAMES[idx], 0, TOP);
+    // depth marks every 1 cm down the right edge of the sector
+    ctx.fillStyle = '#9a9a9a';
+    for (let cm = 1; cm * PX_PER_CM < DEPTH; cm++) {
+      const r = cm * PX_PER_CM, x = APX + r * Math.sin(HALF) + 8, y = APY + r * Math.cos(HALF) + TOP;
+      ctx.fillRect(x, y, cm % 5 ? 3 : 6, 2);
+    }
+  }
+  // header
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, TOP);
+  ctx.fillStyle = '#aaa'; ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText('TG mid SAX   0°   synthetic test loop', 10, 20);
+  ctx.textAlign = 'right'; ctx.fillText(`HR ${$('hr').value}   13 cm`, W - 10, 20); ctx.textAlign = 'left';
+  // ECG strip: 3 s sweep with an erase gap
+  const y0 = TOP + IH + 10, hh = H - y0 - 4, sweep = 3, pos = (el % sweep) / sweep * W;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, y0, W, hh + 4);
+  ctx.strokeStyle = '#3fd16b'; ctx.lineWidth = 2; ctx.beginPath();
+  let pen = false;
+  for (let x = 0; x < W; x++) {
+    if (x > pos && x < pos + 24) { pen = false; continue; }
+    const back = x <= pos ? (pos - x) / W * sweep : (pos + W - x) / W * sweep;
+    const yy = y0 + hh * 0.72 - ecg((el - back) / period) * hh * 0.62;
+    pen ? ctx.lineTo(x, yy) : ctx.moveTo(x, yy); pen = true;
+  }
+  ctx.stroke();
+}
+
+function rebuild() {
+  rendering = true; lastIdx = -1;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#888'; ctx.font = '16px system-ui, sans-serif'; ctx.fillText('Making a new loop…', 20, 60);
+  setTimeout(() => { build(); rendering = false; }, 30);
+}
+
+function fit() {
+  const s = Math.min(innerWidth / W, (innerHeight - (document.body.classList.contains('clean') ? 0 : 70)) / H);
+  cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px';
+}
+addEventListener('resize', fit);
+$('regen').onclick = rebuild;
+$('mode').onchange = rebuild;
+$('hr').oninput = () => { $('hrv').textContent = $('hr').value; };
+$('pause').onclick = () => {
+  const now = performance.now();
+  if (paused) { start = now - pauseAt; paused = false; $('pause').textContent = 'Pause'; }
+  else { pauseAt = now - start; paused = true; $('pause').textContent = 'Play'; }
+};
+$('show').onclick = () => { showing = !showing; $('show').textContent = showing ? 'Hide answer' : 'Show answer'; setAnswer(); };
+$('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+addEventListener('keydown', e => {
+  if (e.key === 'h' || e.key === 'H') { document.body.classList.toggle('clean'); fit(); }
+  if (e.key === ' ') { e.preventDefault(); $('pause').click(); }
+});
+fit(); rebuild(); requestAnimationFrame(draw);
+</script>
+</body>
+</html>
