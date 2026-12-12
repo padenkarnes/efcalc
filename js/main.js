@@ -176,8 +176,13 @@ function drawLoupe(p, s, cssW) {
   const R = 60, M = 3, cx = p.x * s + Z.tx < cssW / 2 ? cssW - R - 8 : R + 8, cy = R + 8;
   ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
   ctx.fillStyle = '#000'; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
-  const sw = (2 * R) / (s * M);
-  ctx.drawImage(off, p.x - sw / 2, p.y - sw / 2, sw, sw, cx - R, cy - R, 2 * R, 2 * R);
+  // Clip the source square to the image ourselves: near an edge/corner, iOS Safari stretches
+  // an out-of-bounds source rect, which shifts the picture off the crosshair.
+  const sw = (2 * R) / (s * M), k = (2 * R) / sw;
+  const x0 = Math.max(0, p.x - sw / 2), y0 = Math.max(0, p.y - sw / 2);
+  const x1 = Math.min(off.width, p.x + sw / 2), y1 = Math.min(off.height, p.y + sw / 2);
+  if (x1 > x0 && y1 > y0) ctx.drawImage(off, x0, y0, x1 - x0, y1 - y0,
+    cx + (x0 - p.x) * k, cy + (y0 - p.y) * k, (x1 - x0) * k, (y1 - y0) * k);
   ctx.restore();
   ctx.strokeStyle = '#3fd68a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.stroke();
   ctx.beginPath(); ctx.moveTo(cx - 10, cy); ctx.lineTo(cx + 10, cy); ctx.moveTo(cx, cy - 10); ctx.lineTo(cx, cy + 10); ctx.stroke();
