@@ -1,0 +1,394 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ME 4C / 2C test loop (synthetic)</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; color: #8c8c8c; font: 13px system-ui, sans-serif; }
+  #wrap { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 8px; }
+  canvas { display: block; }
+  #bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: center; padding: 0 8px; }
+  #bar button, #bar select { background: #1a1a1a; color: #bbb; border: 1px solid #333; border-radius: 6px; padding: 4px 10px; font: inherit; }
+  #bar label { display: flex; gap: 6px; align-items: center; }
+  #answer { color: #e8c35a; min-height: 1.2em; text-align: center; padding: 0 8px; }
+  body.clean #bar, body.clean #answer { display: none; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv" width="720" height="760"></canvas>
+  <div id="bar">
+    <select id="view" title="Which view to show (same patient)">
+      <option value="me4c" selected>ME 4C</option>
+      <option value="me2c">ME 2C</option>
+    </select>
+    <select id="mode" title="Which patient to make">
+      <option value="rand" selected>Random EF (blind)</option>
+      <option value="0.60">Normal (EF ≈ 60%)</option>
+      <option value="0.45">Mildly reduced (≈ 45%)</option>
+      <option value="0.35">Moderately reduced (≈ 35%)</option>
+      <option value="0.20">Severely reduced (≈ 20%)</option>
+    </select>
+    <button id="regen">New loop</button>
+    <label>HR <input id="hr" type="range" min="45" max="120" value="72"><span id="hrv">72</span></label>
+    <label><input id="ecgOn" type="checkbox" checked> ECG</label>
+    <button id="pause">Pause</button>
+    <button id="show">Show answer</button>
+    <button id="fs">Full screen</button>
+    <span>H hides these controls · 4 / 2 switch view · O shows the true border</span>
+  </div>
+  <div id="answer"></div>
+</div>
+<script type="module">
+// Synthetic mid-oesophageal 4-chamber / 2-chamber loops with a known biplane EF, for filming with the phone.
+// Not a real patient. One LV ("patient") is shared by both views: each view is a long-axis cut with its own
+// width profile, and the cross-sections are ellipses, which is exactly what biplane Simpson's assumes.
+// The truth is computed from the drawn endocardial borders with the app's own geometry.js (method of disks).
+import * as G from '../js/geometry.js';
+
+const W = 720, IW = 720, IH = 620, TOP = 30, H = 760, NF = 40, ES_FRAME = 15; // ES at t = 0.375
+const PX = 38;                                                                 // pixels per cm (depth marks)
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+const $ = id => document.getElementById(id);
+
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+
+// Contraction 0 = end-diastole (R wave), 1 = end-systole. Systole, rapid filling, diastasis, atrial kick.
+function phase(t) {
+  if (t < 0.375) return (1 - Math.cos(Math.PI * t / 0.375)) / 2;
+  if (t < 0.625) return 1 - 0.8 * (1 - Math.cos(Math.PI * (t - 0.375) / 0.25)) / 2;
+  if (t < 0.84) return 0.2 - 0.05 * (t - 0.625) / 0.215;
+  return 0.15 * (1 + Math.cos(Math.PI * (t - 0.84) / 0.16)) / 2;
+}
+// AV valve opening 0..1: closed through systole and IVR, E wave, diastasis, A wave, closes at the R wave.
+const sstep = (a, b, x) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
+const valveOpen = t => sstep(0.40, 0.46, t) * (1 - 0.55 * sstep(0.58, 0.78, t) + 0.45 * sstep(0.84, 0.89, t)) * (1 - sstep(0.94, 1.0, t));
+
+// ---- speckle texture (Rayleigh-like, elongated laterally like real speckle) ----
+const OFF = 120, TW = IW + 2 * OFF, TH = IH + 2 * OFF;
+let TEX;
+function makeTexture(rand) {
+  const n = TW * TH, a = new Float32Array(n), b = new Float32Array(n);
+  for (let i = 0; i < n; i++) { a[i] = rand() - 0.5; b[i] = rand() - 0.5; }
+  const blur = (src, rx, ry) => {
+    const tmp = new Float32Array(n), out = new Float32Array(n);
+    for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++) {
+      let s = 0; for (let k = -rx; k <= rx; k++) { const xx = Math.min(TW - 1, Math.max(0, x + k)); s += src[y * TW + xx]; }
+      tmp[y * TW + x] = s;
+    }
+    for (let y = 0; y < TH; y++) for (let x = 0; x < TW; x++) {
+      let s = 0; for (let k = -ry; k <= ry; k++) { const yy = Math.min(TH - 1, Math.max(0, y + k)); s += tmp[yy * TW + x]; }
+      out[y * TW + x] = s;
+    }
+    return out;
+  };
+  const A = blur(a, 3, 1), B = blur(b, 3, 1), T = new Float32Array(n);
+  let m = 0;
+  for (let i = 0; i < n; i++) { T[i] = Math.hypot(A[i], B[i]); m += T[i]; }
+  m /= n; for (let i = 0; i < n; i++) T[i] /= m;
+  return T;
+}
+const tex = (x, y) => {
+  let xi = (x + OFF) | 0, yi = (y + OFF) | 0;
+  xi = xi < 0 ? 0 : xi >= TW ? TW - 1 : xi; yi = yi < 0 ? 0 : yi >= TH ? TH - 1 : yi;
+  return TEX[yi * TW + xi];
+};
+
+// ---- the sector: apex (probe) at the top, 90° sector ----
+const APX = IW / 2, APY = -12, HALF = 0.78, DEPTH = IH + 8;
+const GAIN = new Float32Array(IW * IH), DEP = new Float32Array(IW * IH), BX = new Float32Array(IW * IH), BY = new Float32Array(IW * IH);
+for (let y = 0; y < IH; y++) for (let x = 0; x < IW; x++) {
+  const r = Math.hypot(x - APX, y - APY), a = Math.atan2(x - APX, y - APY), i = y * IW + x;
+  DEP[i] = r; BX[i] = (x - APX) / r; BY[i] = (y - APY) / r;
+  const edge = Math.min(1, (HALF - Math.abs(a)) * 60, (DEPTH - r) / 4);
+  GAIN[i] = edge <= 0 ? 0 : edge * (1 - 0.25 * r / DEPTH);
+}
+
+// ---- the patient ----
+// LV long-axis half-width profile, u = 0 at the mitral annulus, 1 at the apex. Widest about a third of the way down.
+const shape = (u, pe, tp) => u >= 1 ? 0 : Math.sqrt(1 - Math.pow(Math.max(0, u), pe)) * (1 - tp * Math.pow(1 - Math.max(0, u), 4));
+const rvShape = v => Math.sqrt(1 - v * v) * (1 - 0.55 * v);
+
+function makeParams(mode) {
+  const seed = (Math.random() * 2 ** 32) >>> 0, rand = rng(seed);
+  const e = mode === 'rand' ? 0.15 + rand() * 0.55 : +mode;
+  const sick = Math.min(1, Math.max(0, (0.55 - e) / 0.4));          // 0 normal .. 1 severe: dilated, thinner walls
+  const Lcm = (8.0 + rand() * 1.1) * (1 + 0.08 * sick);              // ED LV length (4C)
+  const Dcm = (4.6 + rand() * 0.5) * (1 + 0.28 * sick);              // ED max diameter (4C)
+  const ls = 1 - (0.05 + 0.2 * e);                                   // ES/ED length (long-axis shortening)
+  // ESV/EDV = ls * k4 * k2 exactly (disks scale with L and the widths), so EF = e. The two planes
+  // shorten differently so the single-plane EFs differ from the biplane one.
+  const kk = Math.sqrt((1 - e) / ls);
+  let del = (rand() - 0.5) * 0.12;
+  del = Math.min(del, 0.985 / kk - 1); del = Math.max(del, kk / 0.985 - 1);
+  const Hla = 80 + rand() * 14;
+  const view = (id, o) => {
+    const v = { id, ...o };
+    v.ux = -Math.sin(v.tilt); v.uy = Math.cos(v.tilt);               // long axis, annulus -> apex
+    v.nx = Math.cos(v.tilt); v.ny = Math.sin(v.tilt);                // across, + = screen right
+    let m = 0; for (let j = 0; j <= 400; j++) m = Math.max(m, shape(j / 400, v.pe, v.tp)); v.norm = m;
+    v.w0 = v.Dmax / 2 * shape(0, v.pe, v.tp) / m;                    // ED annulus half-width
+    v.Hla = Hla; v.Wla = v.w0 / 0.8;                                 // LA bottom meets the hinges
+    return v;
+  };
+  const P = {
+    seed, rand, e, ls, Ted: (1.0 - 0.2 * sick + (rand() - 0.5) * 0.1) * PX, thick: 1.15 + 0.9 * e,
+  };
+  P.views = {
+    me4c: view('me4c', { Led: Lcm * PX, Dmax: Dcm * PX, k: kk * (1 + del), pe: 2.2 + rand() * 0.5, tp: 0.16 + rand() * 0.1,
+      asym: 0.02 + rand() * 0.06, tilt: (8 + rand() * 8) * Math.PI / 180, Ox: APX + 38 + rand() * 16, Oy: 196 + rand() * 12 }),
+    me2c: view('me2c', { Led: Lcm * PX * (0.95 + rand() * 0.05), Dmax: Dcm * PX * (0.88 + rand() * 0.2), k: kk / (1 + del),
+      pe: 2.0 + rand() * 0.8, tp: 0.12 + rand() * 0.14, asym: (rand() - 0.5) * 0.1, tilt: (rand() - 0.5) * 8 * Math.PI / 180,
+      Ox: APX + (rand() - 0.5) * 24, Oy: 196 + rand() * 12 }),
+  };
+  const v4 = P.views.me4c;
+  v4.Wrv = (3.0 + rand() * 0.5) * PX; v4.stv = (0.8 + rand() * 0.3) * PX; v4.Lrv = 0.72 * v4.Led;
+  v4.Hra = Hla * (0.85 + rand() * 0.1);
+  const el0 = halfW(v4, lvAt(v4, 0, P), v4.stv, -1, 1);
+  v4.tra = -(el0 + v4.Wrv / 2) - 6; v4.Wra = v4.Wrv / 2 / 0.8 + 4;
+  return P;
+}
+
+// LV state at contraction p. The apex stays put; the base descends towards it in systole.
+function lvAt(V, p, PP = P) {
+  const L = V.Led * (1 + (PP.ls - 1) * p), kd = 1 + (V.k - 1) * p, T = PP.Ted * (1 + (PP.thick - 1) * p), sh = V.Led - L;
+  return { L, kd, R: V.Dmax / 2 * kd, T, Ta: 0.75 * T, sh, Ox: V.Ox + V.ux * sh, Oy: V.Oy + V.uy * sh };
+}
+// Half-width at distance s from the annulus. side -1 = screen left, +1 = right. layer 0 endo, 1 epi, 2 pericardium.
+function halfW(V, S, s, side, layer = 0) {
+  const add = layer === 0 ? 0 : layer === 1 ? S.T : S.T + 7, len = layer === 0 ? S.L : layer === 1 ? S.L + S.Ta : S.L + S.Ta + 7;
+  const u = s / len; if (u < 0 || u >= 1) return -1;
+  return (S.R + add) * shape(u, V.pe, V.tp) / V.norm * (1 + side * V.asym * Math.sin(Math.PI * u));
+}
+// The true endocardial border, hinge -> apex -> hinge, in image pixels (what a perfect tracer would tap).
+function contour(V, p, M = 80) {
+  const S = lvAt(V, p), pts = [];
+  const at = (s, t) => ({ x: S.Ox + s * V.ux + t * V.nx, y: S.Oy + s * V.uy + t * V.ny });
+  for (let j = 0; j <= M; j++) { const s = S.L * Math.sin(Math.PI / 2 * j / M); pts.push(at(s, j === M ? 0 : -halfW(V, S, s, -1))); }
+  for (let j = M - 1; j >= 0; j--) { const s = S.L * Math.sin(Math.PI / 2 * j / M); pts.push(at(s, halfW(V, S, s, 1))); }
+  return pts;
+}
+
+function leaflet(H, C, len, inward, o) {
+  const ac = Math.atan2(C.t - H.t, C.s - H.s), ao = Math.atan2(inward * 0.2, 1), a = ac + (ao - ac) * o;
+  return { s0: H.s, t0: H.t, s1: H.s + len * Math.cos(a), t1: H.t + len * Math.sin(a) };
+}
+function segD2(s, t, g) {
+  const ds = g.s1 - g.s0, dt = g.t1 - g.t0;
+  let u = ((s - g.s0) * ds + (t - g.t0) * dt) / (ds * ds + dt * dt); u = u < 0 ? 0 : u > 1 ? 1 : u;
+  const a = s - g.s0 - u * ds, b = t - g.t0 - u * dt; return a * a + b * b;
+}
+const dst = (a, b) => Math.hypot(a.s - b.s, a.t - b.t);
+
+function renderFrame(V, f) {
+  const tc = f / NF, p = phase(tc), S = lvAt(V, p), E = lvAt(V, 0), o = valveOpen(tc), is4 = V.id === 'me4c';
+  const ux = V.ux, uy = V.uy, nx = V.nx, ny = V.ny;
+  // width tables every 0.25 px along the long axis
+  const NS = Math.ceil((S.L + S.Ta + 10) * 4) + 2;
+  const wl = new Float32Array(NS), wr = new Float32Array(NS), el = new Float32Array(NS), er = new Float32Array(NS), pl = new Float32Array(NS), pr = new Float32Array(NS);
+  for (let i = 0; i < NS; i++) {
+    const s = i / 4;
+    wl[i] = halfW(V, S, s, -1, 0); wr[i] = halfW(V, S, s, 1, 0);
+    el[i] = halfW(V, S, s, -1, 1); er[i] = halfW(V, S, s, 1, 1);
+    pl[i] = halfW(V, S, s, -1, 2); pr[i] = halfW(V, S, s, 1, 2);
+  }
+  const w0 = wl[0];
+  // mitral leaflets (4C: anterior leaflet on the septal side, screen left; 2C: P3 left, A1/A2 right)
+  const ant = is4 ? -1 : 1, Ha = { s: 0, t: ant * w0 }, Hp = { s: 0, t: -ant * w0 }, C = { s: 0.14 * w0, t: -ant * 0.22 * w0 };
+  const segs = [leaflet(Ha, C, 1.06 * dst(Ha, C), -ant, o), leaflet(Hp, C, 1.06 * dst(Hp, C), ant, o)];
+  const hinges = [Ha, Hp];
+  let rvC, rvW, stv = 0, Wrv = 0, Hra = 0, raC = 0;
+  if (is4) {
+    Wrv = V.Wrv * (1 - 0.22 * p); stv = V.stv;
+    rvC = new Float32Array(NS).fill(-1); rvW = new Float32Array(NS).fill(-1);
+    for (let i = 0; i < NS; i++) {
+      const s = i / 4, v = (s - stv) / V.Lrv, vw = (s - stv) / (V.Lrv + 14);
+      if (v >= 0 && v < 1) rvC[i] = Wrv * rvShape(v);
+      if (vw >= 0 && vw < 1) rvW[i] = (Wrv + 14) * rvShape(vw);
+    }
+    const elv = el[(stv * 4) | 0], Hs = { s: stv, t: -elv }, Hl = { s: stv, t: -(elv + Wrv) }, Ct = { s: stv + 0.12 * Wrv, t: -(elv + 0.45 * Wrv) };
+    segs.push(leaflet(Hs, Ct, 1.06 * dst(Hs, Ct), -1, o), leaflet(Hl, Ct, 1.06 * dst(Hl, Ct), 1, o));
+    hinges.push(Hs, Hl);
+    Hra = V.Hra + S.sh / 1.6; raC = stv - 0.6 * Hra;               // RA roof stays put
+  }
+  const Hla = V.Hla + S.sh / 1.6, laC = -0.6 * Hla, Wla = V.Wla * (1 + 0.05 * p); // LA roof stays put, LA fills in systole
+  const laa = { s: laC - 0.55 * Hla, t: 0.9 * Wla }, cs = { s: 6, t: -((el[24] > 0 ? el[24] : w0 + S.T) + 12) };
+
+  const img = new ImageData(IW, IH), d = img.data;
+  const fr = rng(f * 7919 + P.seed + (is4 ? 0 : 99991)), bx = (fr() * 400) | 0, by = (fr() * 300) | 0;
+  for (let y = 0; y < IH; y++) for (let x = 0; x < IW; x++) {
+    const i = y * IW + x, g = GAIN[i];
+    let v = 0;
+    if (g > 0) {
+      const dx = x - S.Ox, dy = y - S.Oy, s = dx * ux + dy * uy, t = dx * nx + dy * ny;
+      const ii = s >= 0 ? (s * 4) | 0 : -1, inT = ii >= 0 && ii < NS;
+      const blood = () => 9 * TEX[((y + by) % TH) * TW + ((x + bx) % TW)];
+      v = -1;
+      if (s > -12 && s < 150) {                                       // valves and annuli
+        for (const h of hinges) if ((s - h.s) ** 2 + (t - h.t) ** 2 < 30) { v = 175 * tex(x, y); break; }
+        if (v < 0) for (const q of segs) if (segD2(s, t, q) < 6.5) { v = 185 * tex(x, y); break; }
+      }
+      if (v < 0 && inT) {
+        if (wl[ii] >= 0 && t >= -wl[ii] && t <= wr[ii]) {            // LV cavity, faint trabecular fuzz at the border
+          const sr = s * E.L / S.L, tr = t / S.kd;
+          const de = Math.min(t + wl[ii], wr[ii] - t, S.L - s), edge = Math.max(0, 1 - de / 6);
+          v = blood() + 40 * edge * edge * tex(E.Ox + sr * ux + tr * nx, E.Oy + sr * uy + tr * ny);
+        } else if (el[ii] >= 0 && t >= -el[ii] && t <= er[ii]) {     // LV myocardium, speckle moves with the wall
+          const sr = s * E.L / S.L, tr = t / S.kd;
+          const q = Math.min(1, Math.max(0, (s - 0.65 * S.L) / (0.35 * S.L))), sd = t < 0 ? -1 : 1;
+          const Nx = sd * nx * (1 - q) + ux * q, Ny = sd * ny * (1 - q) + uy * q;
+          const spec = 0.62 + 0.38 * Math.abs((Nx * BX[i] + Ny * BY[i]) / Math.hypot(Nx, Ny)); // walls along the beam are weaker
+          v = 155 * spec * tex(E.Ox + sr * ux + tr * nx, E.Oy + sr * uy + tr * ny);
+        }
+      }
+      if (v < 0 && s < 0) {                                           // LA
+        const q = ((s - laC) / Hla) ** 2 + (t / Wla) ** 2, qw = ((s - laC) / (Hla + 7)) ** 2 + (t / (Wla + 7)) ** 2;
+        if (q < 1) v = blood(); else if (qw < 1) v = 110 * tex(x, y);
+      }
+      if (v < 0 && is4) {
+        if (inT && el[ii] >= 0) {                                     // RV beside the septum
+          const tt = -t - el[ii];
+          if (tt >= 0 && rvC[ii] >= 0 && tt <= rvC[ii]) v = blood();
+          else if (tt >= 0 && rvW[ii] >= 0 && tt <= rvW[ii]) v = 120 * tex(x, y);
+        }
+        if (v < 0 && s < stv) {                                       // RA
+          const q = ((s - raC) / Hra) ** 2 + ((t - V.tra) / V.Wra) ** 2, qw = ((s - raC) / (Hra + 6)) ** 2 + ((t - V.tra) / (V.Wra + 6)) ** 2;
+          if (q < 1) v = blood(); else if (qw < 1) v = 105 * tex(x, y);
+        }
+      }
+      if (v < 0 && !is4) {                                            // LAA (screen right) and coronary sinus (left AV groove)
+        const q = ((s - laa.s) / 16) ** 2 + ((t - laa.t) / 30) ** 2, qw = ((s - laa.s) / 22) ** 2 + ((t - laa.t) / 36) ** 2;
+        const c = (s - cs.s) ** 2 + (t - cs.t) ** 2;
+        if (q < 1) v = blood(); else if (qw < 1) v = 110 * tex(x, y);
+        else if (c < 81) v = blood(); else if (c < 169) v = 120 * tex(x, y);
+      }
+      if (v < 0) {                                                    // everything else: tissue, bright pericardium
+        const dep = DEP[i], near = dep < 85 ? 95 * Math.sin(Math.PI * Math.max(0, dep - 12) / 73) : 0;
+        const peri = inT && pl[ii] >= 0 && t >= -pl[ii] && t <= pr[ii] ? 80 : 0;
+        v = (32 + near + peri) * tex(x, y);
+      }
+      v *= g;
+    }
+    v = v > 255 ? 255 : v;
+    d[i * 4] = v; d[i * 4 + 1] = v; d[i * 4 + 2] = v * 1.04 > 255 ? 255 : v * 1.04; d[i * 4 + 3] = 255;
+  }
+  return img;
+}
+
+// ---- the truth: the app's own method of disks on the exact ED and ES borders ----
+function computeTruth() {
+  const k = 1 / PX, pr = (v, p) => G.longAxisProfile(contour(P.views[v], p));
+  const e4 = pr('me4c', 0), s4 = pr('me4c', 1), e2 = pr('me2c', 0), s2 = pr('me2c', 1);
+  const edv = G.biplaneVolume(e4, e2, k, k), esv = G.biplaneVolume(s4, s2, k, k);
+  return {
+    ef: G.ejectionFraction(edv, esv), edv, esv,
+    ef4: G.ejectionFraction(G.singlePlaneVolume(e4, k), G.singlePlaneVolume(s4, k)),
+    ef2: G.ejectionFraction(G.singlePlaneVolume(e2, k), G.singlePlaneVolume(s2, k)),
+    L4: e4.L * k, L2: e2.L * k,
+  };
+}
+
+let P, FR = {}, truth = null, view = 'me4c', showing = false, overlay = false;
+function setAnswer() {
+  const T = truth;
+  $('answer').textContent = showing && T
+    ? `True biplane EF ${T.ef.toFixed(1)}%  ·  single-plane 4C ${T.ef4.toFixed(1)}%, 2C ${T.ef2.toFixed(1)}%  ·  EDV ${T.edv.toFixed(0)} mL, ESV ${T.esv.toFixed(0)} mL  ·  ED length 4C ${T.L4.toFixed(1)} / 2C ${T.L2.toFixed(1)} cm  ·  ED = R peak, ES = end of T`
+    : '';
+}
+
+// ---- ECG: R wave at ED (t = 0) ----
+const gs = (t, m, s) => Math.exp(-(((t - m) / s) ** 2) / 2);
+function ecg(t) {
+  t = ((t % 1) + 1) % 1; if (t > 0.5) t -= 1;
+  return gs(t, 0, 0.008) - 0.15 * gs(t, -0.02, 0.006) - 0.25 * gs(t, 0.022, 0.007) + 0.28 * gs(t, 0.27, 0.04) + 0.12 * gs(t, -0.12, 0.022);
+}
+
+let start = performance.now(), paused = false, pauseAt = 0, lastIdx = -1, rendering = true;
+function draw(now) {
+  requestAnimationFrame(draw);
+  if (rendering || !FR[view]) return;
+  const el = (paused ? pauseAt : now - start) / 1000, period = 60 / +$('hr').value;
+  const beats = el / period, idx = Math.floor((beats % 1) * NF);
+  if (idx !== lastIdx) {
+    lastIdx = idx;
+    ctx.putImageData(FR[view][idx], 0, TOP);
+    ctx.fillStyle = '#9a9a9a';                                        // depth marks every 1 cm down the right edge
+    for (let cm = 1; cm * PX < DEPTH; cm++) {
+      const r = cm * PX, x = APX + r * Math.sin(HALF) + 8, y = APY + r * Math.cos(HALF) + TOP;
+      if (x < W - 4) ctx.fillRect(x, y, cm % 5 ? 3 : 6, 2);
+    }
+    if (overlay) {
+      ctx.strokeStyle = 'rgba(255,170,60,0.9)'; ctx.lineWidth = 1.5; ctx.beginPath();
+      contour(P.views[view], phase(idx / NF), 40).forEach((q, j) => j ? ctx.lineTo(q.x, q.y + TOP) : ctx.moveTo(q.x, q.y + TOP));
+      ctx.closePath(); ctx.stroke();
+    }
+  }
+  // header
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, TOP);
+  ctx.fillStyle = '#aaa'; ctx.font = '14px system-ui, sans-serif';
+  ctx.fillText(view === 'me4c' ? 'ME 4C   0°   synthetic test loop' : 'ME 2C   90°   synthetic test loop', 10, 20);
+  ctx.textAlign = 'right'; ctx.fillText(`HR ${$('hr').value}   16 cm`, W - 10, 20); ctx.textAlign = 'left';
+  // ECG strip: 3 s sweep with an erase gap
+  const y0 = TOP + IH + 10, hh = H - y0 - 4, sweep = 3, pos = (el % sweep) / sweep * W;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, y0, W, hh + 4);
+  if (!$('ecgOn').checked) return;
+  ctx.strokeStyle = '#3fd16b'; ctx.lineWidth = 2; ctx.beginPath();
+  let pen = false;
+  for (let x = 0; x < W; x++) {
+    if (x > pos && x < pos + 24) { pen = false; continue; }
+    const back = x <= pos ? (pos - x) / W * sweep : (pos + W - x) / W * sweep;
+    const yy = y0 + hh * 0.72 - ecg((el - back) / period) * hh * 0.62;
+    pen ? ctx.lineTo(x, yy) : ctx.moveTo(x, yy); pen = true;
+  }
+  ctx.stroke();
+}
+
+function busy(msg, job) {
+  rendering = true; lastIdx = -1;
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = '#888'; ctx.font = '16px system-ui, sans-serif'; ctx.fillText(msg, 20, 60);
+  setTimeout(() => { job(); rendering = false; }, 30);
+}
+const renderView = () => { if (!FR[view]) FR[view] = Array.from({ length: NF }, (_, f) => renderFrame(P.views[view], f)); };
+function newPatient() {
+  busy('Making a new loop…', () => {
+    P = makeParams($('mode').value); TEX = makeTexture(P.rand); FR = {};
+    truth = computeTruth(); setAnswer(); renderView();
+  });
+}
+function setView(v) {
+  view = v; $('view').value = v; lastIdx = -1;
+  if (!FR[view]) busy('Drawing this view…', renderView);
+}
+
+function fit() {
+  const s = Math.min(innerWidth / W, (innerHeight - (document.body.classList.contains('clean') ? 0 : 110)) / H);
+  cv.style.width = W * s + 'px'; cv.style.height = H * s + 'px';
+}
+addEventListener('resize', fit);
+$('regen').onclick = newPatient;
+$('mode').onchange = newPatient;
+$('view').onchange = () => setView($('view').value);
+$('hr').oninput = () => { $('hrv').textContent = $('hr').value; };
+$('pause').onclick = () => {
+  const now = performance.now();
+  if (paused) { start = now - pauseAt; paused = false; $('pause').textContent = 'Pause'; }
+  else { pauseAt = now - start; paused = true; $('pause').textContent = 'Play'; }
+};
+$('show').onclick = () => { showing = !showing; $('show').textContent = showing ? 'Hide answer' : 'Show answer'; setAnswer(); };
+$('fs').onclick = () => document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen?.();
+addEventListener('keydown', e => {
+  if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') { if (e.key !== 'h' && e.key !== 'H') return; }
+  if (e.key === 'h' || e.key === 'H') { document.body.classList.toggle('clean'); fit(); }
+  if (e.key === '4') setView('me4c');
+  if (e.key === '2') setView('me2c');
+  if (e.key === 'o' || e.key === 'O') { overlay = !overlay; lastIdx = -1; }
+  if (e.key === ' ') { e.preventDefault(); $('pause').click(); }
+});
+// For checking: the page's own truth, borders and the app's geometry.
+window.ME = { get P() { return P; }, get truth() { return truth; }, get view() { return view; }, get frames() { return FR[view]; }, contour, phase, G, PX, NF, ES_FRAME };
+fit(); newPatient(); requestAnimationFrame(draw);
+</script>
+</body>
+</html>

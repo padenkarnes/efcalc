@@ -20,6 +20,10 @@ A personal, educational Home Screen web app. You film the TEE monitor and get **
 
 **Volumes:** *More tools → Calibrate depth* means tapping two depth-scale marks a known distance apart. Volumes (mL) appear once both ME views are calibrated. EF itself doesn't need calibration, but uncalibrated biplane EF assumes both clips were filmed at the same zoom and depth.
 
+**Test loops to film** (synthetic hearts with a known answer, made to be shown full screen on a computer and filmed like a TEE monitor; links are also on the tests page):
+- `tests/me_live_loop.html`: ME 4C and ME 2C of one synthetic patient. Pick the view (or press 4 / 2), pick Random EF (blind) or a level, film both views with *Record live* or the Camera app, trace ED and ES in each, then *Show answer*: true biplane EF, single-plane 4C and 2C EF, EDV/ESV (mL use the 1 cm depth marks) and LV lengths. Switching view keeps the same patient; *New loop* makes a new one. The truth is the app's own method of disks applied to the exact drawn borders. ED = R-wave peak, ES = end of the T wave. Keys: H hides the controls, O shows the true border, Space pauses.
+- `tests/tg_live_loop.html`: TG mid SAX with a known FAC, the same controls.
+
 **Save training sample** (under *More tools*, for Phase 2): this saves the view you're on as a zip, for training a border model later. The zip holds the straightened ED and ES frames (plus 2 frames either side), your dots, the frame numbers and the snap result. It's saved only where you choose on the phone; nothing is uploaded. On the iPhone:
 1. Trace ED and ES in a view and tap *Done*.
 2. Pick *Source* (Patient, Simulator and so on). The demo clip is labelled automatically.
