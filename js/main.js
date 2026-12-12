@@ -118,7 +118,7 @@ function draw() {
       ctx.setLineDash([]);
     }
   }
-  if (S.drag && S.pointer && S.drag.kind !== 'pan') drawLoupe(S.pointer, sk, cssW);
+  if (S.pointer && loupeWanted(S.drag)) drawLoupe(S.pointer, sk, cssW);
   drawTimeline();
 }
 
@@ -160,6 +160,16 @@ function drawMotion(mm, s) {
   for (let y = 0; y < mm.mh; y++) for (let x = 0; x < mm.mw; x++) {
     if (mm.m[y * mm.mw + x] > mx * 0.25) ctx.fillRect(x * mm.step * s + Z.tx, y * mm.step * s + Z.ty, mm.step * s + 0.5, mm.step * s + 0.5);
   }
+}
+
+// The magnifier is only for dots: dragging a corner or tracing dot (incl. one just pulled
+// off the outline), or a finger held down to place a new dot / calibration point. Never for
+// panning, pinch, the motion box, or a tap that slides off (which places nothing).
+function loupeWanted(d) {
+  if (!d) return false;
+  if (d.kind === 'quad' || d.kind === 'pt') return true;
+  if (d.kind === 'add' || d.kind === 'calib') return !d.moved;
+  return false;
 }
 
 function drawLoupe(p, s, cssW) {
