@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>EF Calc - TEE snap test (ME 4C / 2C)</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font: 15px -apple-system, system-ui, sans-serif; background: #111; color: #ddd; margin: 0; padding: 10px; }
+  h1 { font-size: 17px; margin: 4px 0 8px; }
+  .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+  button, .file { font: inherit; background: #2a2a2a; color: #eee; border: 1px solid #444; border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+  button.primary, .file { background: #1f5fbf; border-color: #1f5fbf; }
+  button.on { background: #2e7d32; border-color: #2e7d32; }
+  button:disabled { opacity: .4; }
+  .file input { display: none; }
+  #wrap { position: relative; max-width: min(100%, 760px); touch-action: none; }
+  canvas#cv { width: 100%; height: auto; display: block; background: #000; border-radius: 6px; }
+  input[type=range] { flex: 1; min-width: 160px; }
+  #status { font-size: 14px; padding: 8px; background: #1c1c1c; border-radius: 6px; min-height: 2.4em; }
+  .gate-green { color: #5c5; } .gate-amber { color: #fb3; } .gate-red { color: #f55; }
+  table { border-collapse: collapse; font-size: 12px; margin-top: 6px; width: 100%; }
+  td, th { border-bottom: 1px solid #333; padding: 3px 5px; text-align: left; white-space: nowrap; }
+  .small { font-size: 12px; color: #999; }
+  .help { font-size: 13px; color: #bbb; background: #181818; padding: 8px; border-radius: 6px; }
+  label.chk { font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>TEE snap test: does the ME edge snap find the LV border on real clips?</h1>
+<div class="help">
+  1. <b>Open clip</b> (or a still image). 2. Scrub to <b>end-diastole</b>, press <b>Use as ED</b>, tap <b>hinge, hinge, apex</b>; the snap places its dots.
+  Drag any dot that is wrong. 3. Same for <b>ES</b>. 4. <b>Save result</b>. When done with all clips, <b>Download results</b> and copy the file into the EF Calc folder.
+  Nothing is uploaded anywhere; results stay on this device until you download them.
+</div>
+<div class="row">
+  <label class="file">Open clip<input type="file" id="file" accept="video/*,image/*"></label>
+  <span id="clipName" class="small">no clip</span>
+  <select id="view"><option>ME 4C</option><option>ME 2C</option><option>ME LAX</option></select>
+</div>
+<div class="row">
+  <button id="back">◀</button><input type="range" id="scrub" min="0" max="1000" value="0"><button id="fwd">▶</button>
+  <span id="tlabel" class="small">0.00 s</span>
+</div>
+<div class="row">
+  <button id="setED">Use as ED</button><button id="setES">Use as ES</button>
+  <button id="showED" disabled>Show ED</button><button id="showES" disabled>Show ES</button>
+  <button id="retap" disabled>Re-tap</button><button id="reset" disabled>Undo my drags</button>
+</div>
+<div id="wrap"><canvas id="cv" width="640" height="480"></canvas></div>
+<div id="status">Open a clip to begin.</div>
+<div class="row">
+  Image quality: <select id="quality"><option value="">–</option><option>good</option><option>ok</option><option>poor</option></select>
+  <input id="note" placeholder="note (optional)" style="flex:1;min-width:140px;font:inherit;padding:6px;border-radius:6px;border:1px solid #444;background:#1c1c1c;color:#eee">
+</div>
+<div class="row">
+  <button id="save" class="primary" disabled>Save result</button>
+  <button id="download">Download results</button>
+  <button id="clear">Clear saved results</button>
+  <label class="chk"><input type="checkbox" id="withFrames"> include the ED/ES frames in the download (only for de-identified clips)</label>
+</div>
+<div class="small" id="count"></div>
+<table id="tbl"><thead><tr><th>#</th><th>clip</th><th>view</th><th>ED gate / dots found</th><th>ES gate / dots found</th><th>dots you moved</th><th>mean move</th><th>EF snap</th><th>EF yours</th><th>diff</th></tr></thead><tbody></tbody></table>
+<script type="module" src="tee_tap.js"></script>
+</body>
+</html>
