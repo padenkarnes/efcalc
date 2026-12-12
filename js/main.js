@@ -6,6 +6,7 @@ import { motionMap, movingBox, sharpness, clippedFraction, roiCurve, suggestEdEs
 import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
 import { snapShortAxis } from './snap.js';
 import { snapLongAxis } from './snapLong.js';
+import { trackBeat } from './track.js';
 import { buildSample, deliver, randomId } from './sample.js';
 
 const $ = id => document.getElementById(id);
@@ -667,12 +668,44 @@ $('bDone').onclick = () => {
     startTrace(other);                       // go straight to the other phase
     hint(`Now ${OT} (frame ${v[other] + 1}) · ` + $('hint').textContent.replace(/^[A-Z]{2}(: | · )/, ''));
     return;
-  } else {
+  } else if (!suggestFromTrace(true)) {      // the other frame isn't set: suggest it from this trace
     hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}.`);
   }
   render();
 };
-$('bSuggest').onclick = () => { stopPlay(); S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV that reaches past the inner edge of the walls (where they move).'); render(); };
+// ED/ES from a finished trace: follow the snapped border through the beat, then set the OTHER phase
+// (never moves the frame the user traced). Returns false when there is no trace to start from.
+function suggestFromTrace(auto) {
+  const v = V(), which = v.tr.ed.length >= 3 && v.ed !== null ? 'ed' : v.tr.es.length >= 3 && v.es !== null ? 'es' : null;
+  if (!which || !v.img) return false;
+  const pts = v.tr[which], long = VIEWS[S.view].kind === 'long', other = which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
+  let seed;
+  if (long) {
+    const A = pts[0], B = pts[pts.length - 1], M = { x: (A.x + B.x) / 2, y: (A.y + B.y) / 2 };
+    const apex = pts.reduce((a, q) => Math.hypot(q.x - M.x, q.y - M.y) > Math.hypot(a.x - M.x, a.y - M.y) ? q : a);
+    seed = { frame: v[which], hingeA: A, hingeB: B, apex };
+  } else seed = { frame: v[which], center: G.shortAxisProfile(pts)?.centroid || { x: pts.reduce((s, p) => s + p.x, 0) / pts.length, y: pts.reduce((s, p) => s + p.y, 0) / pts.length } };
+  busy(`Finding ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}…`);
+  setTimeout(() => {                                     // let the message paint first
+    let r = null;
+    try { r = trackBeat(v.img.frames, v.img.w, v.img.h, long ? 'long' : 'short', seed); } catch { r = null; }
+    busy();
+    if (!r || r.ed === null || r.es === null || r.gate === 'red') {
+      hint(auto ? `Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Set ${OT} here", then Trace ${OT}. (The app couldn't follow the border through the beat to suggest it.)`
+        : 'Could not follow the border through the beat. Set ED and ES by hand, or drag a box over the LV (More tools → Suggest ED/ES with no trace).');
+      return render();
+    }
+    const mx = Math.max(...r.smooth.filter(Number.isFinite)) || 1;
+    v.curve = r.smooth.map(a => Number.isFinite(a) ? a / mx : 0);
+    v[other] = r[other]; v.cur = r[other]; S.revealed = false;
+    const low = r.gate === 'amber' ? ' (low confidence)' : '';
+    const doubt = r[which] !== v[which] ? ` The ${which === 'ed' ? 'largest' : 'smallest'} LV looks like frame ${r[which] + 1}, not ${v[which] + 1}: check ${which.toUpperCase()} too.` : '';
+    hint(`Suggested ${OT} frame ${r[other] + 1}${low}. Step ±1 frame to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV, then Trace ${OT}.${doubt}`);
+    render();
+  }, 30);
+  return true;
+}
+$('bSuggest').onclick = () => { stopPlay(); if (suggestFromTrace(false)) return; S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV that reaches past the inner edge of the walls (where they move).'); render(); };
 $('bCalib').onclick = () => { stopPlay(); S.mode = 'calib'; S.calibPts = []; hint('Tap two marks on the depth scale a known distance apart (for volumes only; EF does not need this).'); render(); };
 $('bCalibSet').onclick = () => {
   const cm = parseFloat($('calibCm').value), [a, b] = S.calibPts, px = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
