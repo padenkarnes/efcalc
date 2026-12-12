@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>EF Calc</title>
 <meta name="description" content="Personal educational tool: measure LV ejection fraction (biplane Simpson's) and fractional area change from a filmed TEE monitor.">
-<meta name="theme-color" content="#0b0f12">
+<meta name="theme-color" content="#070a0c">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="EF Calc">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icons/icon-180.png">
@@ -15,12 +15,25 @@
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
+<!-- Painted band behind the iPhone status bar / Dynamic Island (and iOS's blur strip just below it).
+     Nothing readable ever sits in it; the brand row slides up behind it on scroll, the view tabs stay. -->
+<div class="sbar" aria-hidden="true"></div>
 <header class="top">
-  <div class="brand">EF Calc <span class="tag">educational · not for clinical decisions · v20</span></div>
+  <div class="brandrow">
+    <svg class="logo" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M16 3 L28.5 22 A15 15 0 0 1 3.5 22 Z" fill="#132630" stroke="#3a5361" stroke-width="1.2" stroke-linejoin="round"/>
+      <ellipse cx="16" cy="18.5" rx="5.2" ry="6.6" fill="none" stroke="#3fd68a" stroke-width="1.8"/>
+      <path d="M2 27.5 H10 L12 24.5 L14.5 30 L17 25.5 L18.5 27.5 H30" fill="none" stroke="#3fd68a" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div class="brand">
+      <div class="name">EF Calc <span class="ver">v21</span></div>
+      <div class="tag">educational · not for clinical decisions</div>
+    </div>
+    <label class="sex">Sex
+      <select id="sex"><option value="">Not set</option><option value="male">Male</option><option value="female">Female</option></select>
+    </label>
+  </div>
   <nav class="tabs" id="tabs" role="tablist"></nav>
-  <label class="sex">Sex
-    <select id="sex"><option value="">Not set</option><option value="male">Male</option><option value="female">Female</option></select>
-  </label>
 </header>
 
 <main>
@@ -84,6 +97,7 @@
         <button class="btn" id="bClear">Clear</button>
         <button class="btn primary" id="bDone">Done</button>
       </div>
+      <label class="small" id="drawSnapRow" hidden><input type="checkbox" id="cDrawSnap" checked> Snap my drawing to the border (off = keep it exactly as drawn)</label>
       <div class="row" id="calibRow" hidden>
         <label class="small">cm between the two points <input type="number" id="calibCm" inputmode="decimal" step="0.1" min="0.1" value="1"></label>
         <button class="btn primary" id="bCalibSet">Set</button>

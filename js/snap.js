@@ -575,3 +575,6 @@ function attempt(samp, seed, o, prior, precenter, opts, fail) {
   Object.assign(dbg, { fracClean, strength, smoothness, shapeOk, rMean, edgeC, darkIn, tissueOut });
   return { points: ringPoints(cx, cy, radii, o.nPts), confidence, gate, radii: Array.from(radii), center: { x: cx, y: cy }, debug: dbg };
 }
+
+// Internals shared with drawSnap.js (snap a freehand drawing onto the border).
+export { blurCrop, sampler, median, pct, fillCircular, smoothCircular, hullRadii, polyCentroid };

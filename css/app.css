@@ -20,19 +20,46 @@ body {
 }
 main { max-width: 760px; margin: 0 auto; padding: 0 12px 40px; }
 h2 { font-size: 17px; margin: 0 0 8px; }
-.top { position: sticky; top: 0; z-index: 5; background: var(--bg); border-bottom: 1px solid var(--line);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 12px;
-  padding-top: calc(8px + env(safe-area-inset-top)); }
-/* Home Screen app on iPhone: iOS blurs content in a band just below the status bar, so clear it. */
-@media (display-mode: standalone) { .top { padding-top: calc(26px + env(safe-area-inset-top)); } }
-.brand { font-weight: 700; }
-.tag { font-weight: 400; font-size: 13px; color: var(--mute); margin-left: 6px; }
-.tabs { display: flex; gap: 4px; flex: 1 1 auto; }
-.tabs button { flex: 1; min-height: 40px; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-  border-radius: 8px; font-size: 15px; }
-.tabs button[aria-selected=true] { border-color: var(--acc); color: var(--acc); font-weight: 600; }
-.tabs button .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--acc); margin-left: 5px; vertical-align: middle; }
-.sex { font-size: 14px; color: var(--mute); }
+/* ---- Header ----
+   The page draws under the iPhone status bar (status-bar-style black-translucent + viewport-fit=cover).
+   --band = status bar height + a clearance strip. Home Screen iOS blurs/fades content in a strip just below
+   the status bar, so the clearance is 26px there (6px in Safari, where the browser's own bar sits above).
+   .sbar paints that band and stays fixed on top; nothing readable is ever inside it. The header is sticky
+   at top: -48px, so on scroll the 48px brand row slides up behind .sbar and the view tabs pin just
+   below the band. */
+:root { --sat: env(safe-area-inset-top, 0px); --clear: 6px; --band: calc(var(--sat) + var(--clear)); --brandh: 48px; }
+@media (display-mode: standalone) { :root { --clear: 26px; } }
+html { scroll-padding-top: calc(var(--band) + 62px); } /* scrollIntoView lands below the pinned tabs */
+.sbar { position: fixed; top: 0; left: 0; right: 0; height: var(--band); z-index: 6; pointer-events: none;
+  background: radial-gradient(120% 140% at 50% 0%, rgba(63,214,138,.10), rgba(63,214,138,0) 60%), linear-gradient(#070a0c, #0a0e11); }
+.top { position: sticky; top: calc(-1 * var(--brandh)); z-index: 5; padding-top: var(--band);
+  background: linear-gradient(#0a0e11, var(--bg) 60%); }
+.top::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(63,214,138,.45) 30%, rgba(63,214,138,.45) 70%, transparent); }
+.brandrow, .tabs { max-width: 760px; margin: 0 auto; }
+.brandrow { height: var(--brandh); display: flex; align-items: center; gap: 10px; padding: 0 12px; }
+.logo { width: 34px; height: 34px; flex: none; }
+.brand { flex: 1; }
+.name { font-weight: 700; font-size: 18px; letter-spacing: .2px; line-height: 1.15; white-space: nowrap; }
+.ver { font-size: 10.5px; font-weight: 600; color: var(--mute); border: 1px solid var(--line); border-radius: 6px;
+  padding: 1px 5px; margin-left: 4px; vertical-align: 2px; letter-spacing: .3px; }
+.tag { font-size: 11px; color: var(--mute); line-height: 1.25; letter-spacing: .2px; }
+.sex { font-size: 13px; color: var(--mute); display: flex; align-items: center; gap: 6px; flex: none; }
+.sex select { min-height: 40px; border-radius: 8px; }
+/* View tabs: segmented control; main.js fills the buttons (data-v + label + optional .dot) */
+.tabs { display: flex; gap: 2px; padding: 3px; margin: 4px 12px 10px; background: #0f151a; border: 1px solid var(--line); border-radius: 11px; }
+@media (min-width: 784px) { .tabs { margin: 4px auto 10px; } }
+.tabs button { flex: 1; min-height: 40px; border: 0; border-radius: 8px; background: transparent; color: var(--mute);
+  font-weight: 600; font-size: 14.5px; line-height: 1; font-family: inherit; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 0 4px; }
+.tabs button::before { content: ""; width: 18px; height: 18px; flex: none; background: currentColor; opacity: .8;
+  -webkit-mask: var(--glyph) center / contain no-repeat; mask: var(--glyph) center / contain no-repeat; }
+.tabs button[data-v=me4c] { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='black' stroke-width='1.4'><path d='M9 2C4 2 2.5 6 2.5 10S5 16 9 16s6.5-2 6.5-6S14 2 9 2Z'/><path d='M9 2.5V16M2.7 10.5h12.6'/></svg>"); }
+.tabs button[data-v=me2c] { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='black' stroke-width='1.4'><path d='M9 2C5 2 4 6.5 4 10s2 6 5 6 5-2 5-6-1-8-5-8Z'/><path d='M4.2 11h9.6'/></svg>"); }
+.tabs button[data-v=tg] { --glyph: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18' fill='none' stroke='black' stroke-width='1.4'><circle cx='9' cy='9' r='6.5'/><circle cx='9' cy='9' r='3.4'/></svg>"); }
+.tabs button[aria-selected=true] { background: rgba(63,214,138,.13); color: var(--acc); box-shadow: inset 0 0 0 1px rgba(63,214,138,.55); }
+.tabs button[aria-selected=true]::before { opacity: 1; }
+.tabs button .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--acc); box-shadow: 0 0 6px rgba(63,214,138,.8); flex: none; }
+@media (max-width: 359px) { .tabs button::before { display: none; } .tag { font-size: 10px; } }
 select, input[type=number] { font-size: 16px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 input[type=number] { width: 5.5em; }
 

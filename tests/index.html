@@ -10,6 +10,7 @@ import * as G from '../js/geometry.js';
 import { homography, applyH, warpGray } from '../js/warp.js';
 import { DEMO, DEMO_TRUTH, demoTrace, makeDemo } from '../js/synth.js';
 import { autoEdEs } from '../js/autoEdEs.js';
+import { drawingToTrace } from '../js/drawSnap.js';
 
 const rows = [];
 const check = (name, got, want, tol) => rows.push({ name, got, want, ok: Math.abs(got - want) <= tol, tol });
@@ -69,6 +70,16 @@ for (const v of ['me4c', 'me2c', 'tg']) {
     const rn = autoEdEs(still, d.w, d.h, v, { fps: 60 });
     rows.push({ name: 'Auto ED/ES declines a clip with no beat', got: rn.ok ? `offered ED ${rn.ed} ES ${rn.es}` : 'declined', want: 'declined', ok: !rn.ok });
   }
+}
+
+// TG freehand drawing (drawSnap.js) on the Demo TG ED frame: a sloppy loop 12% too big, wobbly, overshooting its start.
+{
+  const d = makeDemo('tg', { beats: 1 }), g = d.frames[0], truth = G.shortAxisProfile(demoTrace('tg', 'ed')).area;
+  const st = Array.from({ length: 131 }, (_, k) => { const t = 0.5 + (k / 120) * 2 * Math.PI, w = 1.12 * (1 + 0.03 * Math.sin(3 * t)); return { x: 180 + 72 * w * Math.cos(t), y: 180 + 66 * w * Math.sin(t) }; });
+  const raw = drawingToTrace(g, d.w, d.h, st, { snap: false }), sn = drawingToTrace(g, d.w, d.h, st);
+  rows.push({ name: 'Drawing becomes 16-24 dots', got: raw.raw.length, want: '16-24', ok: raw.raw.length >= 16 && raw.raw.length <= 24 });
+  check('Drawing kept as drawn (snap off): area vs drawn loop (%)', (G.shortAxisProfile(raw.points).area / (truth * 1.12 ** 2) - 1) * 100, 0, 3);
+  check('Drawing snapped to the border: area vs truth (%)', (G.shortAxisProfile(sn.points).area / truth - 1) * 100, 0, 3);
 }
 
 const t = document.getElementById('t');

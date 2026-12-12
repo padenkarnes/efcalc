@@ -6,6 +6,7 @@ import { motionMap, movingBox, sharpness, clippedFraction, roiCurve, suggestEdEs
 import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
 import { snapShortAxis } from './snap.js';
 import { snapLongAxis } from './snapLong.js';
+import { drawingToTrace } from './drawSnap.js';
 import { trackBeat } from './track.js';
 import { autoEdEs } from './autoEdEs.js';
 import { buildSample, deliver, randomId } from './sample.js';
@@ -30,6 +31,7 @@ const S = {
   view: 'me4c', sex: store.get('sex', ''), v: { me4c: blank(), me2c: blank(), tg: blank() },
   mode: 'view', which: 'ed', drag: null, pointer: null, showMotion: false, calibPts: [], roi: null,
   estimate: '', revealed: false, playTimer: null, undo: [], noSnap: false, lastSnap: null,
+  drawSnap: store.get('drawSnap', true), lastDraw: null,   // TG freehand drawing: snap it to the border?; last stroke + result
 };
 const V = () => S.v[S.view];
 
@@ -120,7 +122,9 @@ function draw() {
     }
   }
   if (S.pointer && S.drag && (S.drag.kind === 'add' || S.drag.kind === 'calib')) dot(P(S.pointer), 6, 'rgba(63,214,138,.45)', '#3fd68a');   // pending dot under the finger
-  if (S.pointer && loupeWanted(S.drag)) drawLoupe(S.pointer, sk, cssW);
+  const drawing = S.drag && S.drag.kind === 'draw';      // TG freehand stroke: magnifier too (the finger hides the border)
+  if (drawing) drawStroke(S.drag.stroke, P);
+  if (S.pointer && (drawing || loupeWanted(S.drag))) drawLoupe(S.pointer, sk, cssW);
   drawTimeline();
 }
 
@@ -154,6 +158,16 @@ function drawTrace(pts, which, P, active) {
     const hinge = long && (i === 0 || i === pts.length - 1);
     dot(P(p), active ? (hinge ? 8 : 6) : 3, hinge ? '#fff' : col, '#000');
   });
+}
+
+// TG freehand drawing in progress: the finger's path, with a dashed line back to the start (how it will close).
+function drawStroke(st, P) {
+  if (st.length < 2) return;
+  ctx.strokeStyle = S.which === 'ed' ? '#4fb3ff' : '#ffb547'; ctx.lineWidth = 2.5; ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.beginPath(); st.forEach((p, i) => { const q = P(p); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }); ctx.stroke();
+  const a = P(st[st.length - 1]), b = P(st[0]);
+  ctx.globalAlpha = 0.5; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  ctx.setLineDash([]); ctx.globalAlpha = 1;
 }
 
 function drawMotion(mm, s) {
@@ -306,7 +320,7 @@ cv.addEventListener('pointerdown', e => {
         S.drag = { kind: 'pt', i: seg + 1, moved: true, snap }; S.revealed = false;
       } else if (long && pts.length >= 3) {
         S.drag = Z.k > 1 ? { kind: 'pan', last: toCss(e) } : null;   // outline exists: off-line touches don't add dots
-      } else S.drag = { kind: 'add', start: p, moved: false };
+      } else S.drag = { kind: 'add', start: p, moved: false, stroke: long ? null : [clampImg(p)] };   // TG: a tap, or the start of a drawing
     }
   } else if (S.mode === 'roi') {
     S.roi = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }; S.drag = { kind: 'roi' };
@@ -334,10 +348,39 @@ cv.addEventListener('pointermove', e => {
   }
   else if (S.drag.kind === 'quad') v.quad[S.drag.i] = p;
   else if (S.drag.kind === 'pt') { v.tr[S.which][S.drag.i] = p; S.drag.moved = true; S.revealed = false; }
-  else if (S.drag.kind === 'add' || S.drag.kind === 'calib') { if (Math.hypot(p.x - S.drag.start.x, p.y - S.drag.start.y) * fit.s * Z.k > 8) S.drag.moved = true; }
+  else if (S.drag.kind === 'draw') S.drag.stroke.push(p);
+  else if (S.drag.kind === 'add' || S.drag.kind === 'calib') {
+    if (Math.hypot(p.x - S.drag.start.x, p.y - S.drag.start.y) * fit.s * Z.k > 8) S.drag.moved = true;
+    if (S.drag.stroke) { S.drag.stroke.push(p); if (S.drag.moved) S.drag.kind = 'draw'; }   // TG: one finger moving = drawing
+  }
   else if (S.drag.kind === 'roi') { S.roi.x1 = p.x; S.roi.y1 = p.y; }
   draw();
 });
+// TG SAX freehand drawing → 16–24 editable dots, snapped onto the border near the drawing (drawSnap.js) unless
+// the user turned that off. Undo right after a snap goes back to the drawing as drawn. redo = re-run the same
+// stroke after the snap switch changed (replaces the trace without new undo steps).
+function commitDrawing(v, stroke, redo) {
+  const ph = S.which.toUpperCase(), im = currentImage();
+  const r = im && drawingToTrace(im.g, im.w, im.h, stroke, { snap: S.drawSnap });
+  if (!r) { hint(`${ph}: that stroke was too short for a loop. Draw all the way around the endocardium with one finger (two fingers zoom).`); return render(); }
+  const raw = r.raw.map(clampImg), pts = r.points.map(clampImg);
+  if (!redo) {
+    S.undo.push(JSON.stringify(v.tr[S.which]));
+    if (r.snapped) S.undo.push(JSON.stringify(raw));
+  }
+  v.tr[S.which] = pts; S.revealed = false;
+  S.lastDraw = { stroke, result: JSON.stringify(pts) };
+  S.lastSnap = r.gate ? { gate: r.gate, confidence: +r.confidence.toFixed(2), draw: true } : null;
+  // A drawing is the user's own trace: only a snap that was applied counts as a proposal / gate.
+  Object.assign(v.meta[S.which], { snap: r.snapped ? { ...S.lastSnap } : null, proposal: r.snapped ? pts.map(p => ({ ...p })) : null });
+  const gapNote = r.gapFrac > 0.2 ? ' The loop didn\'t reach its start, so the ends were joined with a straight line: check that side.' : '';
+  hint(!S.drawSnap ? `${ph}: your drawing is now ${pts.length} dots, kept as drawn. Drag any dot or the line to adjust, or draw again. Then Done.${gapNote}`
+    : !r.snapped ? `${ph}: no clear border near your drawing, so it is kept as drawn. Drag dots to adjust, or draw again. Then Done.${gapNote}`
+    : r.gate === 'green' ? `${ph}: drawing snapped to the border. Drag any dot that is off (papillary muscles stay inside). Undo shows your drawing as drawn. Then Done.${gapNote}`
+    : `${ph}: drawing snapped, but some wall was faint. Check every dot and drag onto the border. Undo shows your drawing as drawn. Then Done.${gapNote}`);
+  render();
+}
+
 function endPointer(e, cancelled) {
   touches.delete(e.pointerId);
   if (pinch) { if (touches.size === 0) pinch = null; draw(); return; }   // finish the pinch quietly
@@ -345,6 +388,8 @@ function endPointer(e, cancelled) {
   S.drag = null; S.pointer = null;
   if (!d || cancelled) return draw();
   if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); v.meta[S.which].drags++; updateTraceHint(); }
+  if (d.kind === 'draw') return commitDrawing(v, d.stroke, false);
+  // A placing press that slid is still a placement (press, slide, lift). In TG a slide becomes a drawing instead (above).
   if (d.kind === 'add') {
     const pts = v.tr[S.which];
     // TG SAX: the first tap in the cavity snaps a full outline (no AI). Red → trace by hand.
@@ -355,7 +400,7 @@ function endPointer(e, cancelled) {
       v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg);
       if (r.gate === 'red') {
         S.noSnap = true;
-        hint(`${S.which.toUpperCase()}: couldn't find the border there. Tap dots around the endocardial border by hand (or Clear and tap the cavity centre again).`);
+        hint(`${S.which.toUpperCase()}: couldn't find the border there. Draw around the endocardium with one finger, or tap dots around it (or Clear and tap the cavity centre again).`);
       } else {
         S.undo.push(JSON.stringify(pts));
         v.tr[S.which] = r.points.map(clampImg); S.revealed = false;
@@ -472,7 +517,7 @@ function startTrace(which) {
     render(); return;
   }
   v.cur = v[which];
-  S.mode = 'trace'; S.which = which; S.undo = []; S.noSnap = false; S.traceT0 = performance.now();
+  S.mode = 'trace'; S.which = which; S.undo = []; S.noSnap = false; S.lastDraw = null; S.traceT0 = performance.now();
   updateTraceHint(); render();
 }
 // Add the time since startTrace to this phase's tracing time (for training samples).
@@ -488,9 +533,10 @@ function updateTraceHint() {
       : n === 2 ? `${ph} · step 3 of 3: tap the endocardium at the apex.`
       : `${ph}: drag the dots onto the endocardium (trabeculae inside). Drag anywhere on the line to add a dot and stretch it. Pinch to zoom. Then Done.`);
   } else {
-    hint(n === 0 && !S.noSnap ? `${ph}: tap the middle of the LV cavity. The app will find the border for you to adjust.`
+    hint(n === 0 && !S.noSnap ? `${ph}: tap the middle of the LV cavity and the app finds the border, or draw around the endocardium with one finger.`
+      : n === 0 ? `${ph}: draw around the endocardial border with one finger (or tap dots), papillary muscles inside the cavity.`
       : n < 3 ? `${ph}: tap around the endocardial border, papillary muscles inside the cavity.`
-      : `${ph}: keep tapping around, or drag the line or dots to adjust. Then Done.`);
+      : `${ph}: drag the line or dots to adjust, keep tapping to add dots, or draw a new loop to replace it. Then Done.`);
   }
 }
 
@@ -653,6 +699,8 @@ function render() {
       ? (!done(S.which === 'ed' ? 'es' : 'ed') ? `Done → trace ${S.which === 'ed' ? 'ES' : 'ED'}` : 'Done')
       : 'Done';
     $('traceLbl').hidden = S.mode !== 'trace';
+    $('drawSnapRow').hidden = S.mode !== 'trace' || VIEWS[S.view].kind !== 'short';
+    $('cDrawSnap').checked = S.drawSnap;
     if (S.mode === 'trace') {
       const sn = v.meta[S.which].snap, gl = { green: 'border found', amber: 'check every dot', red: 'not found, trace by hand' };
       $('traceLbl').innerHTML = `Tracing ${S.which.toUpperCase()} on frame ${v[S.which] + 1}` +
@@ -755,6 +803,12 @@ $('bUndo').onclick = () => {
   S.revealed = false; updateTraceHint(); render();
 };
 $('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
+// TG: snap the freehand drawing to the border, or keep it as drawn. Flipping it re-does the last drawing if untouched.
+$('cDrawSnap').onchange = e => {
+  S.drawSnap = e.target.checked; store.set('drawSnap', S.drawSnap);
+  const v = V(), ld = S.lastDraw;
+  if (S.mode === 'trace' && ld && JSON.stringify(v.tr[S.which]) === ld.result) commitDrawing(v, ld.stroke, true);
+};
 $('bDone').onclick = () => {
   const v = V(), n = v.tr[S.which].length;
   if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
