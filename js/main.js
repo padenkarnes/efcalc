@@ -371,7 +371,7 @@ cv.addEventListener('pointermove', e => {
 function commitDrawing(v, stroke, redo) {
   const ph = S.which.toUpperCase(), im = currentImage();
   const r = im && drawingToTrace(im.g, im.w, im.h, stroke, { snap: S.drawSnap });
-  if (!r) { hint(`${ph}: that stroke was too short for a loop. Draw all the way around the endocardium with one finger (two fingers zoom).`); return render(); }
+  if (!r) { hint(`${ph}: stroke too short. Draw all the way around with one finger.`); return render(); }
   const raw = r.raw.map(clampImg), pts = r.points.map(clampImg);
   if (!redo) {
     S.undo.push(JSON.stringify(v.tr[S.which]));
@@ -382,11 +382,11 @@ function commitDrawing(v, stroke, redo) {
   S.lastSnap = r.gate ? { gate: r.gate, confidence: +r.confidence.toFixed(2), draw: true } : null;
   // A drawing is the user's own trace: only a snap that was applied counts as a proposal / gate.
   Object.assign(v.meta[S.which], { snap: r.snapped ? { ...S.lastSnap } : null, proposal: r.snapped ? pts.map(p => ({ ...p })) : null, auto: false, edited: false });
-  const gapNote = r.gapFrac > 0.2 ? ' The loop didn\'t reach its start, so the ends were joined with a straight line: check that side.' : '';
-  hint(!S.drawSnap ? `${ph}: your drawing is now ${pts.length} dots, kept as drawn. Drag any dot or the line to adjust, or draw again. Then Done.${gapNote}`
-    : !r.snapped ? `${ph}: no clear border near your drawing, so it is kept as drawn. Drag dots to adjust, or draw again. Then Done.${gapNote}`
-    : r.gate === 'green' ? `${ph}: drawing snapped to the border. Drag any dot that is off (papillary muscles stay inside). Undo shows your drawing as drawn. Then Done.${gapNote}`
-    : `${ph}: drawing snapped, but some wall was faint. Check every dot and drag onto the border. Undo shows your drawing as drawn. Then Done.${gapNote}`);
+  const gapNote = r.gapFrac > 0.2 ? ' The loop didn\'t close, so its ends were joined straight: check that side.' : '';
+  hint(!S.drawSnap ? `${ph}: kept as drawn. Drag to adjust or redraw, then Done.${gapNote}`
+    : !r.snapped ? `${ph}: no clear border, kept as drawn. Drag to adjust, then Done.${gapNote}`
+    : r.gate === 'green' ? `${ph}: snapped to the border. Fix any stray dot, then Done. Undo = as drawn.${gapNote}`
+    : `${ph}: snapped, but some wall was faint. Check every dot, then Done.${gapNote}`);
   render();
 }
 
@@ -409,13 +409,13 @@ function endPointer(e, cancelled) {
       v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg);
       if (r.gate === 'red') {
         S.noSnap = true;
-        hint(`${S.which.toUpperCase()}: couldn't find the border there. Draw around the endocardium with one finger, or tap dots around it (or Clear and tap the cavity centre again).`);
+        hint(`${S.which.toUpperCase()}: no border found there. Draw it with one finger, or tap dots around it.`);
       } else {
         S.undo.push(JSON.stringify(pts));
         v.tr[S.which] = r.points.map(clampImg); S.revealed = false;
         hint(r.gate === 'green'
-          ? `${S.which.toUpperCase()}: outline snapped. Drag any dot that is off the endocardium (papillary muscles stay inside). Then Done.`
-          : `${S.which.toUpperCase()}: outline snapped, but some wall was faint. Check it closely and drag dots onto the border. Then Done.`);
+          ? `${S.which.toUpperCase()}: outline snapped. Drag any dot that is off, papillaries inside. Then Done.`
+          : `${S.which.toUpperCase()}: snapped, but some wall was faint. Check every dot, then Done.`);
       }
       return render();
     }
@@ -429,9 +429,9 @@ function endPointer(e, cancelled) {
       S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
       if (v.meta?.[S.which]) { v.meta[S.which].snap = { ...S.lastSnap }; v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg); }
       v.tr[S.which] = r.gate === 'red' ? plain : r.points.map(clampImg);
-      hint(r.gate === 'green' ? `${ph}: outline snapped to the border. Drag any dot that is off the endocardium (trabeculae and papillary muscles stay inside). Then Done.`
-        : r.gate === 'amber' ? `${ph}: outline snapped, but some wall was faint (often the apex or a dropout). Check every dot and drag onto the border. Then Done.`
-        : `${ph}: couldn't find the border. Drag the dots onto the endocardium, then Done.`);
+      hint(r.gate === 'green' ? `${ph}: snapped to the border. Drag any dot that is off, then Done.`
+        : r.gate === 'amber' ? `${ph}: snapped, but some wall was faint. Check every dot, then Done.`
+        : `${ph}: couldn't find the border. Drag the dots onto it, then Done.`);
     } else updateTraceHint();
   }
   if (d.kind === 'calib' && S.calibPts.length < 2) {
@@ -447,7 +447,7 @@ cv.addEventListener('pointercancel', e => endPointer(e, true));
 cv.addEventListener('wheel', e => { e.preventDefault(); const c = toCss(e); zoomAt(c.x, c.y, Math.exp(-e.deltaY * 0.002)); draw(); }, { passive: false });
 
 // ---------- flow ----------
-function hint(t) { $('hint').textContent = t || ''; }
+function hint(t) { $('hint').textContent = t || ''; $('hint').scrollTop = 0; }
 function busy(t) { $('busy').hidden = !t; $('busyText').textContent = t || ''; }
 
 async function afterCapture(raw) {
@@ -476,8 +476,8 @@ async function straighten(whole) {
   v.stats = `${st.unique} unique frames of ${st.raw} captured${st.missed ? ` (${st.missed} skipped by the phone)` : ''} · ${st.fps.toFixed(0)} fps effective · ${st.seconds.toFixed(1)} s · ` +
     `sharpness ${sharpness(f0, v.img.w, v.img.h).toFixed(0)} · glare ${(clippedFraction(f0) * 100).toFixed(1)}%`;
   v.auto = { ed: null, es: null };
-  const lowFps = st.fps && st.fps < 25 ? `Only ${st.fps.toFixed(0)} distinct frames per second: ED/ES timing will be coarse. Film at 60 fps if you can. ` : '';
-  hint(lowFps + 'Looking for the ED and ES frames…');
+  const lowFps = st.fps && st.fps < 25 ? `Only ${st.fps.toFixed(0)} fps, timing is coarse (film at 60). ` : '';
+  hint(lowFps + 'Looking for ED and ES…');
   render(); busy('Finding the ED and ES frames…');
   setTimeout(() => { try { autoSuggest(v, lowFps); } finally { busy(); } }, 30);        // let the straightened image paint first
 }
@@ -488,10 +488,10 @@ function autoSuggest(v, prefix = '') {
   if (v.stage !== 'ready' || !v.img || (v.ed !== null && v.es !== null)) return;
   let r = null;
   try { r = autoEdEs(v.img.frames, v.img.w, v.img.h, Object.keys(S.v).find(id => S.v[id] === v), { fps: v.raw?.stats?.fps || 0 }); } catch { r = null; }
-  const manual = 'Step to end-diastole (largest LV) and tap "Use as ED", then to end-systole (smallest LV) and "Use as ES".';
+  const manual = 'Step to the largest LV, tap "Use as ED"; then the smallest, "Use as ES".';
   const shown = V() === v;                                  // the user may have switched view meanwhile
   if (!r || !r.ok) {
-    if (shown) { hint(prefix + `No automatic ED/ES suggestion (${r ? r.reason : 'the check failed'}). ${manual}`); render(); }
+    if (shown) { hint(prefix + `${manual} (No automatic pick: ${r ? r.reason : 'the check failed'}.)`); render(); }
     return;
   }
   v.auto ||= { ed: null, es: null };
@@ -499,7 +499,7 @@ function autoSuggest(v, prefix = '') {
   if (v.es === null) { v.es = r.es; v.auto.es = 'auto'; }
   v.curve = r.curve; v.cur = v.ed;
   if (shown) {
-    hint(prefix + `ED frame ${v.ed + 1} and ES frame ${v.es + 1} found automatically (largest and smallest LV). Tap the ED / ES chips to see them. To change one, step to another frame and tap "Use as ED" or "Use as ES". Then Trace ED.`);
+    hint(prefix + 'ED and ES picked automatically. Tap ED or ES to check, then Trace ED.');
     render();
   }
 }
@@ -514,15 +514,15 @@ function togglePlay() {
   const v = V(); if (!v.img) return;
   if (S.playTimer) return stopPlay(), render();
   const fps = Math.min(60, Math.max(10, v.raw?.stats.fps || 30));
-  S.playTimer = setInterval(() => { v.cur = (v.cur + 1) % v.img.frames.length; draw(); updateFrameLabel(); }, 1000 / fps);
+  S.playTimer = setInterval(() => { v.cur = (v.cur + 1) % v.img.frames.length; draw(); updateScrub(); }, 1000 / fps);
   render();
 }
 
 function startTrace(which) {
   const v = V(), ph = which.toUpperCase();
-  stopPlay();
+  stopPlay(); disarmRetake();
   if (v[which] === null) {
-    hint(`First pick the ${ph} frame: step to ${which === 'ed' ? 'end-diastole (largest LV)' : 'end-systole (smallest LV)'} and tap "Use as ${ph}". Then tap Trace ${ph}.`);
+    hint(`Step to ${which === 'ed' ? 'end-diastole (largest LV)' : 'end-systole (smallest LV)'}, tap "Use as ${ph}", then Trace ${ph}.`);
     render(); return;
   }
   v.cur = v[which];
@@ -540,12 +540,12 @@ function updateTraceHint() {
     hint(n === 0 ? `${ph} · step 1 of 3: tap one mitral annulus hinge point.`
       : n === 1 ? `${ph} · step 2 of 3: tap the other hinge point, across the annulus.`
       : n === 2 ? `${ph} · step 3 of 3: tap the endocardium at the apex.`
-      : `${ph}: drag the dots onto the endocardium (trabeculae inside). Drag anywhere on the line to add a dot and stretch it. Pinch to zoom. Then Done.`);
+      : `${ph}: drag dots or the line onto the endocardium. Pinch to zoom. Then Done.`);
   } else {
-    hint(n === 0 && !S.noSnap ? `${ph}: tap the middle of the LV cavity and the app finds the border, or draw around the endocardium with one finger.`
-      : n === 0 ? `${ph}: draw around the endocardial border with one finger (or tap dots), papillary muscles inside the cavity.`
-      : n < 3 ? `${ph}: tap around the endocardial border, papillary muscles inside the cavity.`
-      : `${ph}: drag the line or dots to adjust, keep tapping to add dots, or draw a new loop to replace it. Then Done.`);
+    hint(n === 0 && !S.noSnap ? `${ph}: tap the cavity centre for an outline, or draw the border.`
+      : n === 0 ? `${ph}: draw the border with one finger (or tap dots), papillaries inside.`
+      : n < 3 ? `${ph}: tap around the border, papillary muscles inside.`
+      : `${ph}: drag the line or dots, tap to add, or redraw. Then Done.`);
   }
 }
 
@@ -555,9 +555,9 @@ function finishRoi() {
   if (!r || Math.abs(r.x1 - r.x0) < 8 || Math.abs(r.y1 - r.y0) < 8) { hint('Box too small. Try again.'); return; }
   const curve = roiCurve(v.img.frames, v.img.w, r), sug = suggestEdEs(curve);
   v.curve = sug ? sug.curve : curve;
-  if (!sug) { hint('No clear beat in that box. Make the box bigger so it covers where the walls move, or set ED and ES by hand.'); return; }
+  if (!sug) { hint('No clear beat there. Make the box bigger, or set ED and ES by hand.'); return; }
   v.ed = sug.ed; v.es = sug.es; v.cur = sug.ed; v.auto = { ed: 'box', es: 'box' };
-  hint(`Suggested ED frame ${sug.ed + 1} and ES frame ${sug.es + 1} (largest and smallest blood pool in the box). Check them: step ±1 frame, and "Use as ED" / "Use as ES" to move one.`);
+  hint('ED and ES suggested from your box. Tap ED or ES to check, then Trace ED.');
 }
 
 // ---------- results ----------
@@ -679,10 +679,8 @@ function renderLog() {
 }
 
 // ---------- render ----------
-function updateFrameLabel() {
+function updateScrub() {
   const v = V(); if (!v.img) return;
-  const n = v.img.frames.length, t = v.raw?.times?.[v.cur];
-  $('frameLbl').textContent = `Frame ${v.cur + 1} / ${n}${Number.isFinite(t) ? ` · ${t.toFixed(2)} s` : ''}${v.cur === v.ed ? ' · ED' : ''}${v.cur === v.es ? ' · ES' : ''}`;
   $('scrub').value = v.cur;
 }
 
@@ -695,27 +693,26 @@ function render() {
   $('gQuad').hidden = v.stage !== 'quad';
   $('gReady').hidden = v.stage !== 'ready';
   $('vid').hidden = v.stage !== 'camera';
+  $('bRestart2').hidden = v.stage !== 'ready' || S.mode === 'trace';
   if (v.stage === 'ready') {
     $('scrub').max = v.img.frames.length - 1;
-    updateFrameLabel();
-    $('bPlay').textContent = S.playTimer ? '❚❚ Pause' : '▶ Play';
+    updateScrub();
+    $('bPlay').textContent = S.playTimer ? '❚❚' : '▶';
     // Frame chips: tap to jump there. "Use as ED / ES" only appears once the shown frame is neither.
-    const sugg = w => (v.auto?.[w] ? ' (auto)' : '');
     for (const w of ['ed', 'es']) {
       const c = $(w === 'ed' ? 'cEd' : 'cEs'), W = w.toUpperCase();
-      c.textContent = v[w] === null ? `${W} · not set` : `${W} · frame ${v[w] + 1}${sugg(w)}`;
+      c.textContent = v[w] === null ? `${W} –` : `${W} ${v[w] + 1}`;
       c.classList.toggle('here', v[w] !== null && v.cur === v[w]);
       c.disabled = v[w] === null;
     }
     $('useRow').hidden = S.mode === 'trace' || !!S.playTimer || v.cur === v.ed || v.cur === v.es;
     $('useLbl').textContent = `Frame ${v.cur + 1}:`;
-    $('traceStart').hidden = S.mode === 'trace';
     $('traceTools').hidden = S.mode !== 'trace';
     const done = w => v.tr[w].length >= 3;
     const next = !done('ed') ? 'ed' : !done('es') ? 'es' : null;
     for (const w of ['ed', 'es']) {
       const b = $(w === 'ed' ? 'bTraceEd' : 'bTraceEs'), W = w.toUpperCase();
-      b.textContent = done(w) ? `✓ ${W} traced · edit` : v[w] === null ? `Trace ${W} (set frame first)` : `Trace ${W}`;
+      b.textContent = done(w) ? `✓ Edit ${W}` : `Trace ${W}`;
       b.className = 'btn ' + (w === next ? 'primary' : w);
     }
     $('bDone').textContent = S.mode === 'trace'
@@ -730,7 +727,7 @@ function render() {
         (sn ? ` <span class="gate ${sn.gate}">${v.meta[S.which].auto ? 'Proposed' : 'Snap'}: ${gl[sn.gate]}</span>` : '');
     }
     // While tracing, hide the frame controls (the trace is tied to its frame) so Undo / Clear / Done sit right under the image.
-    for (const id of ['transport', 'scrubRow', 'frameLbl', 'setRow', 'clipRow']) $(id).hidden = S.mode === 'trace';
+    for (const id of ['transport', 'pickRow']) $(id).hidden = S.mode === 'trace';
     if (S.mode !== 'calib') $('calibRow').hidden = true;
     $('bMotion').classList.toggle('on', S.showMotion);
     $('stats').textContent = v.stats + (v.k ? ` · calibrated: 1 cm = ${(1 / v.k).toFixed(1)} px` : '') + ` · expected angle ${VIEWS[S.view].angle}`;
@@ -743,6 +740,7 @@ function render() {
 $('tabs').addEventListener('click', e => {
   const b = e.target.closest('button[data-v]'); if (!b) return;
   if (V().stage === 'camera') return;
+  disarmRetake();
   stopPlay(); stopTraceClock(); resetSampleButton(); S.view = b.dataset.v; S.mode = 'view'; S.calibPts = []; resetZoom();
   if (V().stage === 'empty') loadHint(); else hint('');
   render();
@@ -791,22 +789,32 @@ $('bWarp').onclick = () => straighten(false);
 $('bWhole').onclick = () => straighten(true);
 $('bZoomReset').onclick = () => { resetZoom(); draw(); };
 // Two-tap confirm (same pattern as Clear log): the first tap arms the button for 4 s, the second acts.
-function armOrRun(b, label, armedLabel, needsConfirm, run) {
-  if (!needsConfirm || b.dataset.armed) { clearTimeout(+b.dataset.timer); delete b.dataset.armed; b.textContent = label; return run(); }
+function disarm(b, label) { clearTimeout(+b.dataset.timer); delete b.dataset.armed; b.textContent = label; }
+function armOrRun(b, label, armedLabel, needsConfirm, run, expired) {
+  if (!needsConfirm || b.dataset.armed) { disarm(b, label); return run(); }
   b.dataset.armed = '1'; b.textContent = armedLabel;
-  b.dataset.timer = setTimeout(() => { delete b.dataset.armed; b.textContent = label; }, 4000);
+  b.dataset.timer = setTimeout(() => { disarm(b, label); expired?.(); }, 4000);
   return false;
 }
 const hasTraces = v => v.tr.ed.length > 0 || v.tr.es.length > 0;
 const loadHint = (prefix = '') => hint(`${prefix}Load the ${VIEWS[S.view].label} clip · angle ${VIEWS[S.view].angle}. Record live (camera) films the monitor now; Import clip uses a video from the Camera app.`);
-// Re-record: discard this view's clip and traces, back to the record/import step. Other views stay.
+// Retake: discard this view's clip and traces, back to the record/import step. Other views stay.
+const RETAKE = { bRestart1: 'Retake', bRestart2: '↻ Retake' };
+const RETAKE_WARN = 'Tap Retake again to discard this view\'s clip and traces.';
+let hintBeforeRetake = '';
+// Both buttons are shared by all views, so a half-done confirm must not carry over to another view.
+function disarmRetake() {
+  for (const [id, label] of Object.entries(RETAKE)) if ($(id).dataset.armed) disarm($(id), label);
+  if ($('hint').textContent === RETAKE_WARN) hint(hintBeforeRetake);
+}
 function restart(b) {
-  armOrRun(b, 'Re-record clip', 'Tap again: discard this view\'s traces', hasTraces(V()), () => {
+  if (!b.dataset.armed && hasTraces(V())) { hintBeforeRetake = $('hint').textContent; hint(RETAKE_WARN); }
+  armOrRun(b, RETAKE[b.id], 'Tap again', hasTraces(V()), () => {
     stopPlay(); stopTraceClock(); resetSampleButton(); resetZoom();
     S.v[S.view] = blank(); delete S.saved[S.view]; S.mode = 'view'; S.calibPts = []; S.roi = null; S.undo = []; S.noSnap = false; S.revealed = false;
     loadHint(`${VIEWS[S.view].label} clip discarded. `); render();
     $('hint').scrollIntoView({ block: 'start', behavior: 'smooth' });
-  });
+  }, disarmRetake);
 }
 $('bRestart1').onclick = e => restart(e.currentTarget); $('bRestart2').onclick = e => restart(e.currentTarget);
 $('bCorners').onclick = () => { const v = V(); stopPlay(); v.stage = 'quad'; v.cur = 0; S.mode = 'view'; hint('Adjust the corners. Straightening again clears this view\'s traces.'); render(); };
@@ -825,9 +833,9 @@ function useFrameAs(w) {
     const m = v.meta[w];
     if (m.auto && samePts(m.proposal, v.tr[w]) && v.tr[other].length >= 3) {
       const p = proposeFor(v, w);
-      if (p.ok) { applyProposal(v, w, p); hint(`${W} is now frame ${v.cur + 1}. The proposed ${W} outline was redrawn on this frame: tap "✓ ${W} traced · edit" to check it.`); }
-      else hint(`${W} is now frame ${v.cur + 1}, but no outline could be proposed here, so the ${W} trace is from the old frame: tap "✓ ${W} traced · edit", Clear, and trace it.`);
-    } else hint(`${W} is now frame ${v.cur + 1}. Your ${W} trace was drawn on the old frame: tap "✓ ${W} traced · edit" to check it still fits.`);
+      if (p.ok) { applyProposal(v, w, p); hint(`${W} is now frame ${v.cur + 1}, outline redrawn. Tap "✓ Edit ${W}" to check.`); }
+      else hint(`${W} is now frame ${v.cur + 1}. Old trace: "✓ Edit ${W}", Clear, retrace.`);
+    } else hint(`${W} is now frame ${v.cur + 1}. Tap "✓ Edit ${W}" to check your trace fits.`);
   } else {
     const next = v.ed === null ? 'Now pick the ED frame.' : v.es === null ? 'Now pick the ES frame.' : !v.tr.ed.length && !v.tr.es.length ? 'Then Trace ED.' : `Then Trace ${W}.`;
     hint(`${W} is now frame ${v.cur + 1}. ${next}`);
@@ -846,7 +854,7 @@ $('bUndo').onclick = () => {
   S.revealed = false;
   if (!v.tr[S.which].length) { dropAuto(v, S.which); S.noSnap = false; }
   updateTraceHint();
-  if (wasAuto && !v.meta[S.which].auto) hint('Proposed outline removed. ' + $('hint').textContent);
+  if (wasAuto && !v.meta[S.which].auto) hint('Proposal removed. ' + $('hint').textContent);
   render();
 };
 $('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null, auto: false, edited: false }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
@@ -858,16 +866,16 @@ $('cDrawSnap').onchange = e => {
 };
 $('bDone').onclick = () => {
   const v = V(), n = v.tr[S.which].length;
-  if (n < 3) { hint('That trace needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
+  if (n < 3) { hint('Needs at least 3 points. Keep tapping, or Clear to start over.'); return; }
   const other = S.which === 'ed' ? 'es' : 'ed', OT = other.toUpperCase();
   stopTraceClock(); S.mode = 'view';
   if (v.auto) v.auto[S.which] = null;          // tracing on the suggested frame accepts it
   const m = v.meta[S.which];
   if (m.auto) m.edited = !samePts(m.proposal, v.tr[S.which]);
   if (v.tr[other].length >= 3) {
-    hint('Both traces done for this view. See Results below, or switch view at the top.');
+    hint('Both traced. See Results below, or switch view at the top.');
   } else if (!proposeNext(S.which)) {
-    hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Use as ${OT}", then Trace ${OT}.`);
+    hint(`Step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Use as ${OT}", then Trace ${OT}.`);
   }
   render();
 };
@@ -893,13 +901,13 @@ function proposeNext(which) {
     }
     if (userSet) frameNote = `Frame ${v[other] + 1} is the one you set.`;
     else if (ok) {
-      const was = prev === null ? '' : prev === r[other] ? ', matching the automatic pick' : ` (the automatic pick was ${prev + 1})`;
+      const was = prev === null ? '' : prev === r[other] ? ', same as auto' : `, auto pick ${prev + 1}`;
       v[other] = r[other]; v.auto ||= { ed: null, es: null }; v.auto[other] = 'trace';
-      frameNote = `Frame ${r[other] + 1} found by following your ${WT} trace${r.gate === 'amber' ? ' (low confidence)' : ''}${was}.`;
-    } else if (prev !== null) frameNote = `Frame ${prev + 1} is the automatic pick (the app couldn't follow your trace through the beat to check it).`;
+      frameNote = `Frame ${r[other] + 1} found from your ${WT} trace${r.gate === 'amber' ? ' (low confidence)' : ''}${was}.`;
+    } else if (prev !== null) frameNote = `Frame ${prev + 1} is the automatic pick (couldn't check it).`;
     else {
       busy();
-      hint(`Next: step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Use as ${OT}", then Trace ${OT}. (The app couldn't follow the border through the beat to find it.)`);
+      hint(`Step to ${other === 'es' ? 'end-systole (smallest LV)' : 'end-diastole (largest LV)'}, tap "Use as ${OT}", then Trace ${OT}.`);
       return render();
     }
     v.track = { res: r, which, frame: v[which] };    // kept so a moved frame can be re-proposed
@@ -907,15 +915,13 @@ function proposeNext(which) {
     startTrace(other);
     const p = proposeFor(v, other);
     busy();
-    const doubt = ok && r[which] !== v[which] ? ` The ${which === 'ed' ? 'largest' : 'smallest'} LV looks like frame ${r[which] + 1}, not ${v[which] + 1}: check ${WT} too.` : '';
+    const doubt = ok && r[which] !== v[which] ? ` Check ${WT} too: frame ${r[which] + 1} looks ${which === 'ed' ? 'larger' : 'smaller'}.` : '';
     if (p.ok) {
       applyProposal(v, other, p);
-      hint(`${OT} outline proposed from your ${WT} trace: ` +
-        (p.gate === 'green' ? 'check it and drag any dot that is off, then Done.' : 'some wall was faint, so check every dot and drag onto the border, then Done.') +
-        ` Undo or Clear to trace it yourself. ${frameNote}${doubt}`);
+      hint(`${OT} proposed${p.gate === 'green' ? '' : ' (faint wall)'}: check it, then Done (Undo removes it).${doubt} ${frameNote}`);
     } else {
       const how = $('hint').textContent.replace(/^[A-Z]{2}(: | · )/, '');
-      hint(`No ${OT} outline proposed (${p.why}), so trace it yourself: ${how} ${frameNote}${doubt}`);
+      hint(`${OT}: ${how}${doubt} ${frameNote} (No outline proposed: ${p.why}.)`);
     }
     render();
   }, 30);
@@ -962,7 +968,7 @@ function suggestFromTrace() {
     busy();
     const prev = v.auto?.[other] && v[other] !== null ? v[other] : null;   // the automatic guess, if any
     if (!r || r.ed === null || r.es === null || r.gate === 'red') {
-      hint('Could not follow the border through the beat. Pick ED and ES by hand ("Use as ED" / "Use as ES"), or drag a box over the LV (More tools → Suggest ED/ES with no trace).');
+      hint('Couldn\'t follow the border. Set ED and ES by hand with "Use as".');
       return render();
     }
     const mx = Math.max(...r.smooth.filter(Number.isFinite)) || 1;
@@ -970,15 +976,15 @@ function suggestFromTrace() {
     v[other] = r[other]; v.cur = r[other]; S.revealed = false;
     v.auto ||= { ed: null, es: null }; v.auto[other] = 'trace';     // still a suggestion until set or traced
     const low = r.gate === 'amber' ? ' (low confidence)' : '';
-    const doubt = r[which] !== v[which] ? ` The ${which === 'ed' ? 'largest' : 'smallest'} LV looks like frame ${r[which] + 1}, not ${v[which] + 1}: check ${which.toUpperCase()} too.` : '';
-    const was = prev === null ? '' : prev === r[other] ? ' (the automatic guess agrees)' : ` (replaces the automatic guess, frame ${prev + 1})`;
-    hint(`Suggested ${OT} frame ${r[other] + 1}${low}, from following your trace through the beat${was}. Step ±1 frame to check it's the ${other === 'es' ? 'smallest' : 'largest'} LV ("Use as ${OT}" moves it), then Trace ${OT}.${doubt}`);
+    const doubt = r[which] !== v[which] ? ` Check ${which.toUpperCase()} too: frame ${r[which] + 1} looks ${which === 'ed' ? 'larger' : 'smaller'}.` : '';
+    const was = prev === null ? '' : prev === r[other] ? ' The automatic guess agrees.' : ` Replaces the automatic guess, frame ${prev + 1}.`;
+    hint(`Suggested ${OT} frame ${r[other] + 1}${low}. Check it, then Trace ${OT}.${doubt}${was}`);
     render();
   }, 30);
   return true;
 }
-$('bSuggest').onclick = () => { stopPlay(); if (suggestFromTrace()) return; S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV that reaches past the inner edge of the walls (where they move).'); render(); };
-$('bCalib').onclick = () => { stopPlay(); S.mode = 'calib'; S.calibPts = []; hint('Tap two marks on the depth scale a known distance apart (for volumes only; EF does not need this).'); render(); };
+$('bSuggest').onclick = () => { stopPlay(); if (suggestFromTrace()) return; S.mode = 'roi'; S.roi = null; hint('Drag a box over the LV, reaching past the inner wall edges.'); render(); };
+$('bCalib').onclick = () => { stopPlay(); S.mode = 'calib'; S.calibPts = []; hint('Tap two depth-scale marks a known distance apart (volumes only).'); render(); };
 $('bCalibSet').onclick = () => {
   const cm = parseFloat($('calibCm').value), [a, b] = S.calibPts, px = a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   if (!(cm > 0) || px < 5) { hint('Tap two points farther apart and enter a distance above 0.'); return; }

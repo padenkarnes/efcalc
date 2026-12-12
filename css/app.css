@@ -65,7 +65,7 @@ html { scroll-padding-top: calc(var(--band) + 62px); } /* scrollIntoView lands b
 select, input[type=number] { font-size: 16px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; }
 input[type=number] { width: 5.5em; }
 
-.stage { margin-top: 10px; }
+.stage { margin-top: 4px; }
 .wrap { position: relative; background: #000; border-radius: 10px; overflow: hidden; min-height: 220px; }
 /* Image box is at most square and at most ~62% of the screen tall (JS sizes #cv to fit inside it), so
    the page above/below always stays reachable for scrolling. Touches on the black side bars scroll. */
@@ -75,20 +75,27 @@ input[type=number] { width: 5.5em; }
 .empty p { margin: 4px 0; max-width: 60ch; }
 .empty b { color: var(--ink); }
 .busy { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.6); font-weight: 600; }
-/* Fixed 3-line box so changing instructions never shift the image */
-.hint { height: 4.35em; overflow-y: auto; margin: 0 2px 8px; color: var(--acc); font-size: 15px; line-height: 1.45; display: flex; align-items: flex-end; }
+/* Hint (fixed 2-line box, so changing instructions never shift the image) with Retake to its right. */
+.hintrow { display: flex; align-items: center; gap: 8px; height: 44px; margin: 0 0 6px; }
+.hint { flex: 1; height: 2.9em; overflow-y: auto; margin: 0; padding: 0 2px; color: var(--acc); font-size: 15px; line-height: 1.45; display: flex; flex-direction: column; }
+.hint::before { content: ""; margin-top: auto; } /* bottom-align short hints; long ones still scroll from the top */
+.btn.retake { flex: none; width: 100px; min-height: 40px; padding: 0; white-space: nowrap; }
 .zoomreset { position: absolute; right: 8px; bottom: 8px; min-height: 36px; padding: 0 12px; border-radius: 18px;
   border: 1px solid var(--acc); background: rgba(11,15,18,.8); color: var(--acc); font-size: 14px; }
-.timeline { margin-top: 8px; display: block; width: 100%; height: 44px; background: var(--panel); border-radius: 8px; touch-action: none; }
+.timeline { margin-top: 8px; display: block; width: 100%; height: 36px; background: var(--panel); border-radius: 8px; touch-action: none; }
 
-.panel { margin-top: 10px; }
+.panel { margin-top: 8px; }
 .group { display: flex; flex-wrap: wrap; gap: 8px; }
 .group.col { flex-direction: column; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.transport { display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; }
-.transport .btn { padding: 0 8px; font-size: 14.5px; white-space: nowrap; }
-.btn.play { min-width: 96px; border-color: var(--acc); color: var(--acc); font-weight: 600; }
-.scrub input[type=range] { flex: 1 1 140px; height: 44px; accent-color: var(--acc); }
+/* Picking frames: step / play / step + slider on one row, ED and ES chips + Trace buttons on the next. */
+.transport { display: flex; align-items: center; gap: 8px; }
+.transport .btn { flex: none; font-size: 18px; }
+.transport input[type=range] { flex: 1; height: 44px; margin: 0; accent-color: var(--acc); }
+.btn.play { border-color: var(--acc); color: var(--acc); font-size: 15px; }
+.pickrow, .tracetools { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.tracetools { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; } /* wider: "Done → trace ES" */
+.pickrow .btn, .tracetools .btn { padding: 0 2px; font-size: 14.5px; white-space: nowrap; }
 .btn { min-height: 44px; padding: 0 14px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel);
   color: var(--ink); font-size: 15px; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
 .btn:focus-visible, .chip:focus-visible, .tabs button:focus-visible { outline: 2px solid var(--acc); outline-offset: 2px; }
@@ -103,7 +110,7 @@ input[type=number] { width: 5.5em; }
 .file input { position: absolute; inset: 0; opacity: 0; font-size: 100px; cursor: pointer; }
 .chip { min-height: 36px; border-radius: 18px; border: 1px solid var(--line); background: transparent; color: var(--mute); padding: 0 12px; font-size: 14px; }
 /* ED / ES frame chips: tap to jump to that frame; filled when the shown frame is that phase. */
-#setRow .chip { min-height: 44px; border-radius: 22px; padding: 0 16px; font-size: 15px; flex: 1 1 0; }
+.pickrow .chip { min-height: 44px; border-radius: 22px; padding: 0 2px; font-size: 15px; white-space: nowrap; }
 .chip.ed { border-color: var(--ed); color: var(--ed); }
 .chip.es { border-color: var(--es); color: var(--es); }
 .chip.ed.here { background: var(--ed); color: #04121d; font-weight: 600; }
