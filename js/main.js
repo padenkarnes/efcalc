@@ -1,7 +1,7 @@
 // main.js: EF Calc Phase 1 UI. Import or film a clip, straighten it, pick ED/ES, trace, compute.
 import * as G from './geometry.js';
 import { warpAll } from './warp.js';
-import { loadClip, startCamera, stopCamera, captureFrames } from './capture.js';
+import { loadClip, startCamera, stopCamera, refitCamera, captureFrames } from './capture.js';
 import { motionMap, movingBox, sharpness, clippedFraction, roiCurve, suggestEdEs } from './quality.js';
 import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
 import { snapShortAxis } from './snap.js';
@@ -811,7 +811,7 @@ $('bClearLog').onclick = () => {
   if (b.dataset.armed) { store.set('log', []); delete b.dataset.armed; b.textContent = 'Clear log'; renderLog(); hint('Log cleared.'); }
   else { b.dataset.armed = '1'; b.textContent = 'Tap again to clear'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Clear log'; }, 4000); }
 };
-window.addEventListener('resize', () => draw());
+window.addEventListener('resize', () => { draw(); refitCamera($('vid')); });
 document.addEventListener('keydown', e => {
   if (V().stage !== 'ready' || S.mode === 'trace' || e.target.tagName === 'INPUT') return;
   if (e.key === 'ArrowLeft') setFrame(V().cur - 1);

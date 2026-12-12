@@ -21,26 +21,86 @@ export async function loadClip(video, file) {
   await new Promise((res, rej) => { video.onloadedmetadata = res; video.onerror = () => rej(new Error('This video could not be opened')); });
 }
 
-export async function startCamera(video) {
+// The back camera used last time, so every Record live start uses the same lens. Without this an
+// iPhone may hand back a different lens (e.g. ultra-wide 0.5x) on a later start, which looks zoomed out.
+let pinnedId = null;
+const SIZE = { width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } };
+
+// The plain main back camera ("Back Camera" on iPhone), not ultra-wide/telephoto or the multi-lens
+// virtual cameras (which can switch to 0.5x on their own). Labels are only readable after permission.
+async function mainBackCameraId() {
+  try {
+    const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.label);
+    const back = cams.filter(d => /back|rear|environment/i.test(d.label));
+    const plain = back.filter(d => !/ultra|tele|dual|triple|front/i.test(d.label));
+    return (plain.length === 1 ? plain[0] : null)?.deviceId || null;
+  } catch { return null; }
+}
+
+const open = video => navigator.mediaDevices.getUserMedia({ audio: false, video });
+const stopStream = s => s?.getTracks().forEach(t => t.stop());
+
+// Size the <video> element to the stream's own shape, fitted (no distortion) inside a box no wider than
+// the page and no taller than it is wide or ~62% of the screen, the same box the traced image uses.
+// Re-run whenever the stream reports a new size (iPhone starts landscape, then rotates to portrait).
+// Sizing the element exactly also forces Safari to re-lay out the picture instead of keeping a stale shape.
+function fitVideo(video) {
+  const vw = video.videoWidth, vh = video.videoHeight, box = video.parentElement;
+  if (!vw || !vh || !box) return;
+  const boxW = box.clientWidth;
+  const maxH = Math.max(160, Math.min(boxW, window.innerHeight * 0.62));
+  const s = Math.min(boxW / vw, maxH / vh);
+  Object.assign(video.style, { width: Math.round(vw * s) + 'px', height: Math.round(vh * s) + 'px',
+    aspectRatio: 'auto', maxHeight: 'none', margin: '0 auto' });
+}
+
+export async function startCamera(oldVideo) {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera is not available in this browser');
-  const stream = await navigator.mediaDevices.getUserMedia({
-    audio: false,
-    video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } },
-  });
-  video.removeAttribute('src');
-  video.srcObject = stream; video.muted = true; video.playsInline = true;
+  // Use a brand-new <video> element each time. Safari can keep the previous stream's shape on a reused
+  // element and draw the new picture letterboxed twice (small, "zoomed out") inside the square box.
+  stopCamera(oldVideo);
+  const video = oldVideo.cloneNode(false);
+  video.removeAttribute('src'); video.removeAttribute('style');
+  oldVideo.replaceWith(video);
+
+  let stream = null;
+  if (pinnedId) {
+    try { stream = await open({ deviceId: { exact: pinnedId }, ...SIZE }); } catch { pinnedId = null; }
+  }
+  if (!stream) {
+    stream = await open({ facingMode: 'environment', ...SIZE });
+    // First start: if the browser picked some other back lens, switch to the main one and keep it.
+    const want = await mainBackCameraId();
+    const got = stream.getVideoTracks()[0]?.getSettings?.().deviceId;
+    if (want && got !== want) {
+      stopStream(stream); stream = null;
+      try { stream = await open({ deviceId: { exact: want }, ...SIZE }); } catch { /* fall back below */ }
+      if (!stream) stream = await open({ facingMode: 'environment', ...SIZE });
+    }
+    pinnedId = stream.getVideoTracks()[0]?.getSettings?.().deviceId || want || null;
+  }
+
+  video.muted = true; video.playsInline = true;
+  const ready = new Promise(r => { video.addEventListener('loadedmetadata', r, { once: true }); setTimeout(r, 3000); });
+  video.addEventListener('loadedmetadata', () => fitVideo(video));
+  video.addEventListener('resize', () => fitVideo(video));
+  video.srcObject = stream;
+  await ready;
   await video.play();
+  fitVideo(video);
   const track = stream.getVideoTracks()[0];
   const caps = track.getCapabilities ? track.getCapabilities() : {};
   const set = track.getSettings ? track.getSettings() : {};
-  return { stream, info: describeCamera(caps, set) };
+  return { stream, video, info: describeCamera(caps, set) };
 }
 
 export function stopCamera(video) {
-  const s = video.srcObject;
-  if (s) s.getTracks().forEach(t => t.stop());
+  stopStream(video.srcObject);
   video.srcObject = null;
 }
+
+// Keep the live view fitted when the phone rotates or the window changes size.
+export function refitCamera(video) { if (video?.srcObject) fitVideo(video); }
 
 // What this browser lets a web page control. Reported so we learn Safari's limits on the real phone.
 function describeCamera(caps, set) {
