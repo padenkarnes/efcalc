@@ -7,7 +7,9 @@
 //
 // Method:
 //  1. Average the image into ~48 x 48 blocks per frame. Find the ultrasound sector as the blocks that
-//     change over time (text, borders and the black surround don't).
+//     change over time (text, borders and the black surround don't). Blocks that change in a few jumps
+//     only (a screen recording's progress bar, a clock) are ignored. Blocks that change clearly seed the
+//     sector, which then grows into touching blocks that change only a little (the dark near field).
 //  2. View prior: a soft weight centred where the LV usually sits inside the sector (TG SAX: the middle;
 //     ME 4C: middle-to-far field, a little right of centre; ME 2C: middle-to-far field, centred). It keeps
 //     the left atrium (near field in ME views, which fills while the LV empties) mostly out.
@@ -15,6 +17,8 @@
 //     the myocardium's own area is conserved, so a region around the LV gets darker as the cavity grows.
 //     Then refine 3 times: keep only blocks whose darkness rises and falls WITH the signal (positive
 //     correlation), weighted by prior x correlation^2. Atrium-like blocks (moving the opposite way) drop out.
+//     The blocks used here are re-averaged with each pixel capped at the blood/tissue level (Otsu of the
+//     sector), and slow drift (sigma 0.5 s: the heart or probe shifting over a long loop) is removed first.
 //  4. Smooth over time (3-frame median, then Gaussian), estimate the beat length by autocorrelation.
 //  5. ED = a clear maximum, ES = the next clear minimum after it, 15-70% of a beat later (systole is the
 //     shorter part of the cycle). Of the complete ED->ES pairs, the one with the largest swing wins.
@@ -22,7 +26,7 @@
 //     Each extremum is then re-located on a lightly smoothed curve (heavy smoothing biases lopsided peaks).
 //  TG SAX only: the cavity is small and the darkness signal too weak, so the centre of the dark cavity blob
 //     (time-averaged image) seeds the existing border tracker (track.js) instead, with no tap. Its red gate
-//     = decline.
+//     = decline (reason "too faint" when the border snapped on too few frames).
 //  6. Refuse (ok = false) when: the swing is under 6x the frame-to-frame noise, the loop isn't periodic
 //     (when it is long enough to show two beats), or no ED->ES pair has a plausible systolic duration.
 
@@ -68,6 +72,23 @@ function beatPeriod(c, fps) {
 
 // Dark connected blob of the block-mean image (blocks under the Otsu threshold of the prior region),
 // the one with the most prior weight. Returns { w: per-block weight 1 inside, falling off outside, size } or null.
+// Otsu threshold (blood vs tissue) of the pixels inside the sector blocks, from up to 12 frames.
+function sectorOtsu(frames, w, h, inSec, bs, gw) {
+  const hist = new Float64Array(256), n = frames.length, step = Math.max(1, Math.floor(n / 12));
+  for (let f = 0; f < n; f += step) {
+    const g = frames[f];
+    for (let y = 0; y < h; y += 3) { const row = ((y / bs) | 0) * gw; for (let x = 0; x < w; x += 3) if (inSec[row + ((x / bs) | 0)]) hist[g[y * w + x]]++; }
+  }
+  let total = 0, sum = 0; for (let i = 0; i < 256; i++) { total += hist[i]; sum += i * hist[i]; }
+  let wB = 0, sB = 0, best = 0, thr = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue; const wF = total - wB; if (!wF) break;
+    sB += t * hist[t]; const v = wB * wF * (sB / wB - (sum - sB) / wF) ** 2;
+    if (v > best) { best = v; thr = t + 1; }
+  }
+  return thr;
+}
+
 function darkBlob(mu, prior, gw, gh) {
   const K = gw * gh, hist = new Float64Array(256);
   let any = 0;
@@ -115,7 +136,7 @@ function darkBlob(mu, prior, gw, gh) {
   return { w: Float32Array.from(d, v => Math.exp(-0.5 * (v / sc) ** 2)), size: top.cells.length, thr, cx: cx / top.cells.length, cy: cy / top.cells.length };
 }
 
-function darknessEdEs(frames, w, h, view, fps) {
+export function darknessEdEs(frames, w, h, view, fps) {
   const n = frames.length;
   const none = (reason, extra = {}) => ({ ed: null, es: null, ok: false, reason, curve: null, period: null, ...extra });
   if (n < 10) return none('the clip is too short');
@@ -138,10 +159,34 @@ function darknessEdEs(frames, w, h, view, fps) {
   for (let f = 0; f < n; f++) for (let k = 0; k < K; k++) { const d = M[f * K + k] - mu[k]; sd[k] += d * d; }
   for (let k = 0; k < K; k++) sd[k] = Math.sqrt(sd[k] / n);
 
-  // sector = blocks that change over time; robust bounding box of them
-  const thr = 0.2 * pct(sd, 0.95);
+  // A block that changes in a few jumps only (a screen recording's progress bar, a clock, a caption) is
+  // not ultrasound: echo blocks change a little on almost every new frame. If 3 jumps carry >= 80% of
+  // the block's total frame-to-frame change, zero its activity so it is neither sector nor threshold.
+  const jumps = new Float32Array(n - 1);
+  for (let k = 0; k < K; k++) {
+    if (sd[k] < 0.3) continue;
+    let tv = 0;
+    for (let f = 1; f < n; f++) { jumps[f - 1] = Math.abs(M[f * K + k] - M[(f - 1) * K + k]); tv += jumps[f - 1]; }
+    let t1 = 0, t2 = 0, t3 = 0;
+    for (const j of jumps) { if (j > t1) { t3 = t2; t2 = t1; t1 = j; } else if (j > t2) { t3 = t2; t2 = j; } else if (j > t3) t3 = j; }
+    if (t1 + t2 + t3 >= 0.8 * tv) sd[k] = 0;
+  }
+  // sector = blocks that change over time; robust bounding box of them. Two levels: blocks clearly
+  // changing (vs the busiest, bright tissue), then grown into touching blocks that change only a little.
+  // The weak level keeps the dark near field (blood, drop-out), where a TG LV often sits, inside the sector.
+  const thr = 0.2 * pct(sd, 0.95), weak = Math.max(1.5, 0.05 * pct(sd, 0.95));
+  const inSec = new Uint8Array(K), stack = [];
+  for (let k = 0; k < K; k++) if (sd[k] > thr && sd[k] > 0.3) { inSec[k] = 1; stack.push(k); }
+  while (stack.length) {
+    const k = stack.pop(), x = k % gw, y = (k / gw) | 0;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const X = x + dx, Y = y + dy, q = Y * gw + X;
+      if (X < 0 || Y < 0 || X >= gw || Y >= gh || inSec[q] || sd[q] <= weak) continue;
+      inSec[q] = 1; stack.push(q);
+    }
+  }
   const xs = [], ys = [];
-  for (let k = 0; k < K; k++) if (sd[k] > thr && sd[k] > 0.3) { xs.push(k % gw); ys.push((k / gw) | 0); }
+  for (let k = 0; k < K; k++) if (inSec[k]) { xs.push(k % gw); ys.push((k / gw) | 0); }
   if (xs.length < 30) return none('nothing in the picture moves');
   const X0 = pct(xs, 0.02), X1 = pct(xs, 0.98) + 1, Y0 = pct(ys, 0.02), Y1 = pct(ys, 0.98) + 1;
 
@@ -158,12 +203,36 @@ function darknessEdEs(frames, w, h, view, fps) {
   const blob = darkBlob(mu, prior, gw, gh);
   if (blob) for (let k = 0; k < K; k++) prior[k] *= view === 'tg' ? blob.w[k] : 0.3 + 0.7 * blob.w[k];
 
+  // 3a. Remove slow drift from every block (Gaussian high-pass, sigma 0.5 s): a real loop often drifts
+  //     over seconds (the heart or probe shifts, breathing, gain), and that common slow change would
+  //     otherwise outweigh the beat in step 3. A beat (0.3-2 s) passes almost untouched.
+  //     The blocks are re-averaged with every pixel capped at the blood/tissue level (Otsu threshold of the
+  //     sector), so a block's value follows how much of it is blood, not the bright speckle of the wall.
+  const cap = sectorOtsu(frames, w, h, inSec, bs, gw);
+  const Mc = new Float32Array(n * K);
+  for (let f = 0; f < n; f++) {
+    const g = frames[f], base = f * K;
+    for (let y = 0; y < h; y += 2) { const row = base + ((y / bs) | 0) * gw, o = y * w; for (let x = 0; x < w; x += 2) { const p = g[o + x]; Mc[row + bx[x]] += p < cap ? p : cap; } }
+    for (let k = 0; k < K; k++) Mc[base + k] /= cnt[k] || 1;
+  }
+  const hpS = Math.max(4, 0.5 * (fps || 30));
+  const dev = new Float32Array(n * K), sdd = new Float32Array(K), ser = new Array(n);
+  for (let k = 0; k < K; k++) {
+    if (prior[k] <= 1e-4) continue;
+    let m = 0;
+    for (let f = 0; f < n; f++) { ser[f] = Mc[f * K + k]; m += ser[f] / n; }
+    const slow = n > 2 * hpS ? gaussSmooth(ser, hpS) : null;
+    let v = 0;
+    for (let f = 0; f < n; f++) { const d = ser[f] - (slow ? slow[f] : m); dev[f * K + k] = d; v += d * d; }
+    sdd[k] = Math.sqrt(v / n);
+  }
+
   // 3. darkness signal, refined by correlation with itself
   const sig = wt => {
     const s = new Float64Array(n); let W = 0;
     for (let k = 0; k < K; k++) if (wt[k] > 1e-4) W += wt[k];
     if (!W) return null;
-    for (let f = 0; f < n; f++) { let t = 0; for (let k = 0; k < K; k++) if (wt[k] > 1e-4) t -= wt[k] * (M[f * K + k] - mu[k]) / Math.max(sd[k], 0.5); s[f] = t / W; }
+    for (let f = 0; f < n; f++) { let t = 0; for (let k = 0; k < K; k++) if (wt[k] > 1e-4) t -= wt[k] * dev[f * K + k] / Math.max(sdd[k], 0.5); s[f] = t / W; }
     return s;
   };
   let wt = Float32Array.from(prior, (p, k) => p * Math.min(1, sd[k] / Math.max(thr, 0.3)));
@@ -175,9 +244,9 @@ function darknessEdEs(frames, w, h, view, fps) {
     ss = Math.sqrt(ss / n) || 1e-9;
     const nw = new Float32Array(K);
     for (let k = 0; k < K; k++) {
-      if (prior[k] < 1e-3 || sd[k] < 0.3) continue;
-      let c = 0; for (let f = 0; f < n; f++) c -= (M[f * K + k] - mu[k]) * (s[f] - sm);
-      c /= n * sd[k] * ss;                       // correlation of this block's darkness with the signal
+      if (prior[k] < 1e-3 || sd[k] < 0.3 || sdd[k] < 0.1) continue;
+      let c = 0; for (let f = 0; f < n; f++) c -= dev[f * K + k] * (s[f] - sm);
+      c /= n * sdd[k] * ss;                    // correlation of this block's darkness with the signal
       if (c > 0.2) nw[k] = prior[k] * c * c;
     }
     const s2 = sig(nw);
@@ -244,6 +313,7 @@ function darknessEdEs(frames, w, h, view, fps) {
 function trackerEdEs(frames, w, h, center, f0, fps, dark) {
   let r = null;
   try { r = trackBeat(frames, w, h, 'short', { frame: f0, center }); } catch { r = null; }
+  if (r && r.debug?.why === 'too few frames snapped') return { failed: 'faint' };
   if (!r || r.gate === 'red' || r.ed === null || r.es === null || !r.smooth) return null;
   const lo = Math.min(...r.smooth), hi = Math.max(...r.smooth);
   const T = dark?.period || null, dt = r.es - r.ed;
@@ -257,7 +327,9 @@ export function autoEdEs(frames, w, h, view, { fps = 0 } = {}) {
   if (view !== 'tg') return dark;
   const center = dark.debug?.center;
   const tr = center ? trackerEdEs(frames, w, h, center, dark.ok ? dark.ed : Math.floor(frames.length / 2), fps, dark) : null;
-  if (tr) return tr;
-  // no darkness fallback in TG: on the bench it was wrong whenever the tracker had failed
-  return { ed: null, es: null, ok: false, reason: dark.ok ? "the app couldn't follow the LV border through the beat" : dark.reason, curve: null, period: dark.period, debug: dark.debug };
+  if (tr && !tr.failed) return tr;
+  // no darkness fallback in TG: on the bench it was wrong whenever the tracker had failed, and on real
+  // TG clips the dark region next to the LV (the RV side) can pull its timing off by a few frames
+  const why = tr?.failed === 'faint' ? "the LV border is too faint or broken to follow on most frames" : "the app couldn't follow the LV border through the beat";
+  return { ed: null, es: null, ok: false, reason: dark.ok ? why : dark.reason, curve: null, period: dark.period, debug: dark.debug };
 }
