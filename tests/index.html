@@ -13,6 +13,7 @@ import { autoEdEs } from '../js/autoEdEs.js';
 import { drawingToTrace } from '../js/drawSnap.js';
 import { trackBeat } from '../js/track.js';
 import { proposeOther, traceSeed } from '../js/propose.js';
+import { mp4FrameTimes } from '../js/mp4times.js';
 
 const rows = [];
 const check = (name, got, want, tol) => rows.push({ name, got, want, ok: Math.abs(got - want) <= tol, tol });
@@ -105,6 +106,22 @@ for (const v of ['me4c', 'me2c', 'tg']) {
   const tiny = tr.map(q => ({ x: 180 + (q.x - 180) * 0.3, y: 180 + (q.y - 180) * 0.3 }));   // "ED" trace far smaller than the ES cavity
   const ps = proposeOther(d.frames, d.w, d.h, 'short', { traced: tiny, tracedPhase: 'ed', tracedFrame: 0, target: 24, track: null });
   rows.push({ name: 'Proposal declines an ES outline bigger than the ED trace', got: ps.ok ? 'proposed' : 'declined: ' + ps.why, want: 'declined', ok: !ps.ok });
+}
+
+// Frame times from an MP4 index: a tiny hand-made file with B-frame reordering and an edit list, index at the end.
+{
+  const u32 = (...n) => n.flatMap(v => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255]);
+  const s = t => [...t].map(c => c.charCodeAt(0));
+  const box = (type, ...body) => { const b = body.flat(); return [...u32(b.length + 8), ...s(type), ...b]; };
+  const scale = t => u32(0, 0, 0, t, 0);                            // mvhd / mdhd: version, dates, timescale, duration
+  const stbl = box('stbl', box('stts', u32(0, 1, 4, 100)),          // 4 frames of 100 units at 3000 per second
+    box('ctts', u32(0, 4, 1, 100, 1, 300, 1, 0, 1, 0)));            // decode order differs from display order
+  const trak = box('trak', box('edts', box('elst', u32(0, 1, 400, 100, 65536))),
+    box('mdia', box('mdhd', scale(3000)), box('hdlr', u32(0, 0), s('vide'), u32(0, 0, 0)), box('minf', stbl)));
+  const file = new Blob([new Uint8Array([...box('ftyp', s('isom')), ...box('mdat', u32(1, 2)), ...box('moov', box('mvhd', scale(600)), trak)])]);
+  const f = await mp4FrameTimes(file);
+  rows.push({ name: 'MP4 frame times (display order, edit list)', got: f ? f.map(x => Math.round(x.t * 3000)).join(' ') : 'none', want: '0 100 200 300', ok: !!f && f.map(x => Math.round(x.t * 3000)).join(' ') === '0 100 200 300' && Math.abs(f[0].d - 1 / 30) < 1e-9 });
+  rows.push({ name: 'MP4 frame times: not an MP4 gives none (importer falls back)', got: String(await mp4FrameTimes(new Blob(['not a video at all']))), want: 'null', ok: await mp4FrameTimes(new Blob(['not a video at all'])) === null });
 }
 
 const t = document.getElementById('t');

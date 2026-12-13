@@ -1,6 +1,8 @@
 // capture.js: pull grayscale frames from a <video> (imported clip or live camera).
 // Nothing is uploaded or saved; frames live in memory only.
 
+import { mp4FrameTimes } from './mp4times.js';
+
 const toGray = (d, n) => {
   const g = new Uint8Array(n);
   for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = (d[j] * 77 + d[j + 1] * 150 + d[j + 2] * 29) >> 8;
@@ -14,8 +16,12 @@ function frameDiff(a, b) {
   return s / c;
 }
 
+const clipFiles = new WeakMap();      // video element -> the imported file it is showing
+
 export async function loadClip(video, file) {
+  clipFiles.set(video, file);
   video.srcObject = null;
+  video.preload = 'auto';
   video.src = URL.createObjectURL(file);
   video.muted = true; video.playsInline = true;
   await new Promise((res, rej) => { video.onloadedmetadata = res; video.onerror = () => rej(new Error('This video could not be opened')); });
@@ -108,7 +114,68 @@ function describeCamera(caps, set) {
   return `${set.width || '?'}×${set.height || '?'} at ${set.frameRate ? Math.round(set.frameRate) : '?'} fps · exposure control: ${has('exposureMode')} · focus control: ${has('focusMode')} · white balance control: ${has('whiteBalanceMode')}`;
 }
 
-// Capture frames as they are presented. For files the clip plays at half speed so no frame is skipped.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Move the video to time t. Resolves false if the browser never finishes the seek, so import can't hang.
+function seekTo(video, t) {
+  return new Promise(resolve => {
+    const done = ok => { clearTimeout(timer); video.removeEventListener('seeked', on); resolve(ok); };
+    const on = () => { if (!video.seeking) done(true); };      // ignore a late event from an earlier seek
+    const timer = setTimeout(() => done(false), 2000);
+    video.addEventListener('seeked', on);
+    video.currentTime = t;
+  });
+}
+
+// An imported file is read by seeking to every frame in turn, never by playing it: playback drops frames
+// on a slow phone or a hidden tab. Frame times come from the file's own index (mp4times.js). If that
+// can't be read (e.g. WebM), step at 60 per second and drop the steps that land on the same frame again.
+async function captureFile(video, frameAt, { maxSeconds, onProgress }) {
+  // iPhone Safari may draw nothing from a video that has never played.
+  await Promise.race([video.play().catch(() => {}), sleep(1000)]);
+  video.pause();
+
+  const index = clipFiles.has(video) ? await mp4FrameTimes(clipFiles.get(video)) : null;
+  const length = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
+  let wanted = [];                                             // { t: frame start, at: where to seek }
+  if (index) {
+    const inside = index.filter(f => f.t + f.d / 2 < length && f.t - index[0].t < maxSeconds - 1e-3);
+    const rate = inside.length > 1 ? (inside.length - 1) / (inside[inside.length - 1].t - inside[0].t) : 0;
+    const every = Math.max(1, Math.ceil(rate / 61));           // slow-motion files: keep at most 60 per second
+    wanted = inside.filter((_, i) => i % every === 0).map(f => ({ t: f.t, at: f.t + f.d / 2 }));
+  }
+  const indexed = wanted.length > 1;
+  if (!indexed) {
+    const end = Math.min(length, maxSeconds);
+    wanted = [];
+    for (let i = 0; (i + 0.5) / 60 < end; i++) wanted.push({ t: i / 60, at: (i + 0.5) / 60 });
+  }
+
+  const frames = [], times = [];
+  let raw = 0, missed = 0, unique = 0, stuck = 0;
+  const deadline = performance.now() + 120000;
+  for (let i = 0; i < wanted.length && stuck < 3 && performance.now() < deadline; i++) {
+    if (!await seekTo(video, wanted[i].at) || video.readyState < 2) { missed++; stuck++; continue; }
+    stuck = 0;
+    const last = frames[frames.length - 1];
+    let g = frameAt(), diff = last ? frameDiff(g, last) : Infinity;
+    // Safari can report the seek done a moment before the new picture is ready: look once more.
+    if (indexed && diff === 0 && !document.hidden) { await sleep(30); g = frameAt(); diff = frameDiff(g, last); }
+    raw++;
+    const fresh = diff > 0.05;                                  // the same decoded frame again gives 0
+    if (fresh) unique++;
+    if (indexed || fresh) { frames.push(g); times.push(wanted[i].t - wanted[0].t); }
+    onProgress?.(i + 1, wanted.length);
+  }
+
+  const dur = times.length > 1 ? times[times.length - 1] : 0;
+  // With an index the frame rate is the file's own, even if a seek or two failed.
+  const fps = indexed ? (wanted.length - 1) / (wanted[wanted.length - 1].t - wanted[0].t)
+    : dur > 0 ? (frames.length - 1) / dur : 0;
+  return { frames, times, stats: { raw, missed, unique, seconds: dur, fps } };
+}
+
+// Frames for an imported clip (every frame of the file) or from the live camera (as they are presented).
 export async function captureFrames(video, { maxSeconds = 6, maxW = 640, live = false, onProgress } = {}) {
   const vw = video.videoWidth, vh = video.videoHeight;
   if (!vw || !vh) throw new Error('Video has no picture yet');
@@ -116,12 +183,15 @@ export async function captureFrames(video, { maxSeconds = 6, maxW = 640, live = 
   const w = Math.round(vw * s), h = Math.round(vh * s);
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const ctx = cv.getContext('2d', { willReadFrequently: true });
+  const frameAt = () => { ctx.drawImage(video, 0, 0, w, h); return toGray(ctx.getImageData(0, 0, w, h).data, w * h); };
+
+  if (!live) return { ...await captureFile(video, frameAt, { maxSeconds, onProgress }), w, h };
+
   const frames = [], times = [];
   let raw = 0, t0 = null, missed = 0;
 
   const grab = t => {
-    ctx.drawImage(video, 0, 0, w, h);
-    const g = toGray(ctx.getImageData(0, 0, w, h).data, w * h);
+    const g = frameAt();
     raw++;
     if (t0 === null) t0 = t;
     if (!frames.length || frameDiff(g, frames[frames.length - 1]) > 0.6) { frames.push(g); times.push(t - t0); }
@@ -129,57 +199,23 @@ export async function captureFrames(video, { maxSeconds = 6, maxW = 640, live = 
     return t - t0 >= maxSeconds;
   };
 
-  if (!live) {
-    video.pause();
-    const seeked = new Promise(r => { video.onseeked = r; setTimeout(r, 800); });
-    video.currentTime = 0;
-    await seeked;
-  }
-
-  if (live) {
-    // Live camera: time by the wall clock. Safari's mediaTime for a camera stream does not advance.
-    if (video.paused) await video.play().catch(() => {});
-    await new Promise(resolve => {
-      let done = false, lastPresented = null;
-      const finish = () => { if (!done) { done = true; resolve(); } };
-      const safety = setTimeout(finish, (maxSeconds + 3) * 1000);      // never hang
-      const useRvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
-      const step = (now, meta) => {
-        if (done) return;
-        if (meta && lastPresented !== null && meta.presentedFrames - lastPresented > 1) missed += meta.presentedFrames - lastPresented - 1;
-        if (meta) lastPresented = meta.presentedFrames;
-        if (video.readyState >= 2 && grab(performance.now() / 1000)) { clearTimeout(safety); return finish(); }
-        useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(() => step());
-      };
+  // Live camera: time by the wall clock. Safari's mediaTime for a camera stream does not advance.
+  if (video.paused) await video.play().catch(() => {});
+  await new Promise(resolve => {
+    let done = false, lastPresented = null;
+    const finish = () => { if (!done) { done = true; resolve(); } };
+    const safety = setTimeout(finish, (maxSeconds + 3) * 1000);      // never hang
+    const useRvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+    const step = (now, meta) => {
+      if (done) return;
+      if (meta && lastPresented !== null && meta.presentedFrames - lastPresented > 1) missed += meta.presentedFrames - lastPresented - 1;
+      if (meta) lastPresented = meta.presentedFrames;
+      if (video.readyState >= 2 && grab(performance.now() / 1000)) { clearTimeout(safety); return finish(); }
       useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(() => step());
-    });
-    if (!frames.length) throw new Error('No frames came from the camera. Try again, or film with the Camera app and use Import clip.');
-  } else if ('requestVideoFrameCallback' in HTMLVideoElement.prototype) {
-    await new Promise(resolve => {
-      let done = false;
-      const finish = () => { if (done) return; done = true; video.pause(); resolve(); };
-      setTimeout(finish, (maxSeconds / 0.5 + 4) * 1000);              // never hang
-      let lastPresented = null;
-      const cb = (now, meta) => {
-        if (done) return;
-        if (lastPresented !== null && meta.presentedFrames - lastPresented > 1) missed += meta.presentedFrames - lastPresented - 1;
-        lastPresented = meta.presentedFrames;
-        if (grab(Number.isFinite(meta.mediaTime) ? meta.mediaTime : now / 1000)) return finish();
-        video.requestVideoFrameCallback(cb);
-      };
-      video.onended = finish;
-      video.requestVideoFrameCallback(cb);
-      video.playbackRate = 0.5; video.play().catch(finish);
-    });
-  } else if (!live) {
-    // Fallback: step through the file by seeking at 60 steps per second.
-    const end = Math.min(video.duration || maxSeconds, maxSeconds);
-    for (let t = 0; t <= end; t += 1 / 60) {
-      video.currentTime = t;
-      await new Promise(r => { video.onseeked = r; });
-      if (grab(t)) break;
-    }
-  }
+    };
+    useRvfc ? video.requestVideoFrameCallback(step) : requestAnimationFrame(() => step());
+  });
+  if (!frames.length) throw new Error('No frames came from the camera. Try again, or film with the Camera app and use Import clip.');
 
   const dur = times.length > 1 ? times[times.length - 1] : 0;
   return { frames, times, w, h, stats: { raw, missed, unique: frames.length, seconds: dur, fps: dur > 0 ? (frames.length - 1) / dur : 0 } };

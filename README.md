@@ -50,4 +50,4 @@ To update: upload the changed files again; the phone gets them the next time it 
 
 - Run locally: `powershell -NoProfile -ExecutionPolicy Bypass -File tools/serve.ps1`, then open http://localhost:8765/.
 - Math tests: http://localhost:8765/tests/ (18 checks: disc volumes against an exact ellipsoid, the longer-L rule, calibration scaling, the demo truth, Lang EF bands, homography).
-- Files: `js/geometry.js` (all measurement math), `js/warp.js` (straightening), `js/capture.js` (video frames), `js/quality.js` (stats, ED/ES suggestion), `js/synth.js` (demo clips), `js/main.js` (UI).
+- Files: `js/geometry.js` (all measurement math), `js/warp.js` (straightening), `js/capture.js` (video frames), `js/mp4times.js` (frame times from an imported MP4/MOV), `js/quality.js` (stats, ED/ES suggestion), `js/synth.js` (demo clips), `js/main.js` (UI).
