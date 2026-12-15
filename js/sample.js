@@ -3,7 +3,7 @@
 // to the share sheet (Save to Files) or a download, by the user's own tap.
 import { pngGray, zipStore } from './zip.js';
 
-export const APP_VERSION = 'efcalc-v26';          // keep equal to CACHE in sw.js (the coordinator bumps both)
+export const APP_VERSION = 'efcalc-v27';          // keep equal to CACHE in sw.js (the coordinator bumps both)
 export const SAMPLE_FORMAT = 'efcalc-sample/1';
 export const NEIGHBOR_OFFSETS = [-2, -1, 1, 2];    // extra unlabelled frames around ED and ES (context for the model)
 
@@ -58,7 +58,7 @@ export async function buildSample({ viewId, view, caseId, source, meta }) {
 // Hand the zip to the user: the iOS share sheet ("Save to Files") if it can take files, else a download.
 // Returns 'shared' | 'downloaded' | 'cancelled' | 'needs-tap' (Safari dropped the tap: call again from a tap).
 export async function deliver({ name, blob }) {
-  const file = typeof File === 'function' ? new File([blob], name, { type: 'application/zip' }) : null;
+  const file = typeof File === 'function' ? new File([blob], name, { type: blob.type || 'application/zip' }) : null;
   if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file] }); return 'shared'; }
     catch (err) {

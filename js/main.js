@@ -10,7 +10,8 @@ import { drawingToTrace } from './drawSnap.js';
 import { trackBeat } from './track.js';
 import { autoEdEs } from './autoEdEs.js';
 import { proposeOther, traceSeed } from './propose.js';
-import { buildSample, deliver, randomId } from './sample.js';
+import { buildSample, deliver, randomId, APP_VERSION } from './sample.js';
+import * as ACC from './accuracy.js';
 
 const $ = id => document.getElementById(id);
 const VIEWS = {
@@ -23,13 +24,15 @@ const blank = () => ({ stage: 'empty', raw: null, quad: null, img: null, cur: 0,
 // Per-phase notes for training samples: snap proposal, snap gate, drag count, seconds spent tracing.
 // auto = the outline was proposed by the app from the other phase's trace (propose.js), not tapped or drawn;
 // edited = the user changed that proposal before Done (set at Done and when saving).
+// start = the outline the user was first shown { how: tap|draw|draw-snap|auto, gate, conf, pts (null if none shown) };
+// tries = every snap attempt { how, gate, conf } (a red one leaves no proposal). Both feed the accuracy scores (accuracy.js).
 function blankMeta() {
-  const m = () => ({ proposal: null, snap: null, drags: 0, seconds: 0, auto: false, edited: false });
+  const m = () => ({ proposal: null, snap: null, drags: 0, seconds: 0, auto: false, edited: false, start: null, tries: [] });
   return { ed: m(), es: m() };
 }
 const samePts = (a, b) => !!a && !!b && a.length === b.length && a.every((p, i) => Math.abs(p.x - b[i].x) < 1e-6 && Math.abs(p.y - b[i].y) < 1e-6);
 // Forget an auto-proposal on this phase (Clear, Undo back to empty, a new drawing or snap replaces it).
-function dropAuto(v, w) { if (v.meta[w].auto) Object.assign(v.meta[w], { auto: false, edited: false, proposal: null, snap: null }); }
+function dropAuto(v, w) { if (v.meta[w].auto) Object.assign(v.meta[w], { auto: false, edited: false, proposal: null, snap: null, start: null }); }
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem('efcalc.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
@@ -381,7 +384,9 @@ function commitDrawing(v, stroke, redo) {
   S.lastDraw = { stroke, result: JSON.stringify(pts) };
   S.lastSnap = r.gate ? { gate: r.gate, confidence: +r.confidence.toFixed(2), draw: true } : null;
   // A drawing is the user's own trace: only a snap that was applied counts as a proposal / gate.
-  Object.assign(v.meta[S.which], { snap: r.snapped ? { ...S.lastSnap } : null, proposal: r.snapped ? pts.map(p => ({ ...p })) : null, auto: false, edited: false });
+  Object.assign(v.meta[S.which], { snap: r.snapped ? { ...S.lastSnap } : null, proposal: r.snapped ? pts.map(p => ({ ...p })) : null, auto: false, edited: false,
+    start: { how: r.snapped ? 'draw-snap' : 'draw', gate: r.snapped ? r.gate : null, conf: r.snapped ? r.confidence : null, pts: pts.map(p => ({ ...p })) } });
+  if (!redo && S.drawSnap && r.gate) v.meta[S.which].tries.push({ how: 'draw', gate: r.gate, conf: r.confidence });
   const gapNote = r.gapFrac > 0.2 ? ' The loop didn\'t close, so its ends were joined straight: check that side.' : '';
   hint(!S.drawSnap ? `${ph}: kept as drawn. Drag to adjust or redraw, then Done.${gapNote}`
     : !r.snapped ? `${ph}: no clear border, kept as drawn. Drag to adjust, then Done.${gapNote}`
@@ -407,6 +412,8 @@ function endPointer(e, cancelled) {
       S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
       v.meta[S.which].snap = { ...S.lastSnap };
       v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg);
+      v.meta[S.which].tries.push({ how: 'tap', gate: r.gate, conf: r.confidence });
+      v.meta[S.which].start = { how: 'tap', gate: r.gate, conf: r.confidence, pts: r.gate === 'red' ? null : r.points.map(clampImg) };
       if (r.gate === 'red') {
         S.noSnap = true;
         hint(`${S.which.toUpperCase()}: no border found there. Draw it with one finger, or tap dots around it.`);
@@ -429,6 +436,10 @@ function endPointer(e, cancelled) {
       S.lastSnap = { gate: r.gate, confidence: +r.confidence.toFixed(2) };
       if (v.meta?.[S.which]) { v.meta[S.which].snap = { ...S.lastSnap }; v.meta[S.which].proposal = r.gate === 'red' ? null : r.points.map(clampImg); }
       v.tr[S.which] = r.gate === 'red' ? plain : r.points.map(clampImg);
+      if (v.meta?.[S.which]) {
+        v.meta[S.which].tries.push({ how: 'tap', gate: r.gate, conf: r.confidence });
+        v.meta[S.which].start = { how: 'tap', gate: r.gate, conf: r.confidence, pts: v.tr[S.which].map(p => ({ ...p })) };
+      }
       hint(r.gate === 'green' ? `${ph}: snapped to the border. Drag any dot that is off, then Done.`
         : r.gate === 'amber' ? `${ph}: snapped, but some wall was faint. Check every dot, then Done.`
         : `${ph}: couldn't find the border. Drag the dots onto it, then Done.`);
@@ -475,7 +486,7 @@ async function straighten(whole) {
   const st = raw.stats, f0 = v.img.frames[0];
   v.stats = `${st.unique} unique frames of ${st.raw} captured${st.missed ? ` (${st.missed} skipped by the phone)` : ''} · ${st.fps.toFixed(0)} fps effective · ${st.seconds.toFixed(1)} s · ` +
     `sharpness ${sharpness(f0, v.img.w, v.img.h).toFixed(0)} · glare ${(clippedFraction(f0) * 100).toFixed(1)}%`;
-  v.auto = { ed: null, es: null };
+  v.auto = { ed: null, es: null }; v.autoPick = { ed: null, es: null }; v.runId = randomId(6);   // autoPick = the app's own pick, kept for scoring
   const lowFps = st.fps && st.fps < 25 ? `Only ${st.fps.toFixed(0)} fps, timing is coarse (film at 60). ` : '';
   hint(lowFps + 'Looking for ED and ES…');
   render(); busy('Finding the ED and ES frames…');
@@ -490,13 +501,14 @@ function autoSuggest(v, prefix = '') {
   try { r = autoEdEs(v.img.frames, v.img.w, v.img.h, Object.keys(S.v).find(id => S.v[id] === v), { fps: v.raw?.stats?.fps || 0 }); } catch { r = null; }
   const manual = 'Step to the largest LV, tap "Use as ED"; then the smallest, "Use as ES".';
   const shown = V() === v;                                  // the user may have switched view meanwhile
+  if (!v.demo) accTry(Object.keys(S.v).find(id => S.v[id] === v), r && r.ok ? '' : ACC.reasonCode(r ? r.reason : ''));
   if (!r || !r.ok) {
     if (shown) { hint(prefix + `${manual} (No automatic pick: ${r ? r.reason : 'the check failed'}.)`); render(); }
     return;
   }
   v.auto ||= { ed: null, es: null };
-  if (v.ed === null) { v.ed = r.ed; v.auto.ed = 'auto'; }
-  if (v.es === null) { v.es = r.es; v.auto.es = 'auto'; }
+  if (v.ed === null) { v.ed = r.ed; v.auto.ed = 'auto'; v.autoPick.ed = r.ed; }
+  if (v.es === null) { v.es = r.es; v.auto.es = 'auto'; v.autoPick.es = r.es; }
   v.curve = r.curve; v.cur = v.ed;
   if (shown) {
     hint(prefix + 'ED and ES picked automatically. Tap ED or ES to check, then Trace ED.');
@@ -660,6 +672,7 @@ function saveBeat(res) {
       est: S.estimate === '' || !r.kind.includes('EF') ? null : +S.estimate, ...(a.length ? { auto: a } : {}) });
   }
   store.set('log', log);
+  accScore(rows);
   for (const r of res) for (const id of r.views) S.saved[id] = traceStamp(id);
   hint('Saved. Trace another beat for the average.');
   renderLog(); renderResults();
@@ -677,6 +690,51 @@ function renderLog() {
   for (const r of rows.slice().reverse()) h += `<tr><td>${esc(r.t)}</td><td>${esc(r.kind)}</td><td class="n">${r.v.toFixed(0)}%</td><td class="n">${r.est === null ? '–' : r.est + '%'}</td></tr>`;
   el.innerHTML = h + '</tbody></table>';
 }
+
+// ---------- snap accuracy (scores kept on this phone only; numbers, no images or names) ----------
+// Filled by Save beat (accScore) and by each automatic ED/ES attempt (accTry). Survives New case / Clear log;
+// only "Clear scores" erases it. Demo clips are never scored. See accuracy.js for what is kept.
+let acc = ACC.cleanData(store.get('accuracy', null));
+function accSave() {
+  // Storage can be full or blocked: drop the oldest half and retry once, then give up quietly (never crash).
+  for (let tries = 0; tries < 2; tries++) {
+    try { localStorage.setItem('efcalc.accuracy', JSON.stringify(acc)); return; }
+    catch { acc = { ...acc, beats: acc.beats.slice(Math.ceil(acc.beats.length / 2)) }; }
+  }
+}
+function accTry(viewId, reason) { acc = ACC.addAutoTry(acc, viewId, reason); accSave(); renderAcc(); }
+function accScore(rows) {
+  const day = new Date().toISOString().slice(0, 10), ids = [...new Set(rows.flatMap(r => r.views))];
+  for (const id of ids) {
+    const v = S.v[id];
+    if (v.demo || v.stage !== 'ready' || !v.img || v.ed === null || v.es === null || v.tr.ed.length < 3 || v.tr.es.length < 3) continue;
+    try { acc = ACC.addBeat(acc, ACC.scoreBeat({ runId: v.runId || 'x', viewId: id, kind: VIEWS[id].kind, v, day })); } catch { /* scoring must never block saving */ }
+  }
+  accSave(); renderAcc();
+}
+function renderAcc() {
+  const s = ACC.summarize(acc), el = $('accBody');
+  el.innerHTML = s.empty ? 'No scores yet. They are kept automatically each time you Save beat on a real clip (demo clips are not counted).'
+    : s.lines.map(l => `<div>${esc(l)}</div>`).join('');
+  $('bAccExport').disabled = s.empty;
+}
+let pendingAcc = null;
+$('bAccExport').onclick = async () => {
+  const report = r => hint(r === 'shared' || r === 'downloaded' ? 'Accuracy scores saved. Numbers only, nothing was uploaded.'
+    : r === 'cancelled' ? 'Scores not saved (cancelled).' : 'Tap "Tap again to save" to finish saving.');
+  const b = $('bAccExport');
+  if (pendingAcc) { const p = pendingAcc; pendingAcc = null; b.textContent = 'Save scores file'; return report(await deliver(p)); }
+  const json = JSON.stringify(ACC.buildExport(acc, APP_VERSION));
+  const file = { name: `efcalc-accuracy-${new Date().toISOString().slice(0, 10)}.json`, blob: new Blob([json], { type: 'application/json' }) };
+  const r = await deliver(file);
+  if (r === 'needs-tap') { pendingAcc = file; b.textContent = 'Tap again to save'; }
+  report(r);
+};
+$('bAccClear').onclick = () => {
+  const b = $('bAccClear');
+  if (b.dataset.armed) { acc = ACC.emptyData(); accSave(); delete b.dataset.armed; b.textContent = 'Clear scores'; renderAcc(); hint('Accuracy scores cleared.'); }
+  else { b.dataset.armed = '1'; b.textContent = 'Tap again to clear scores'; setTimeout(() => { delete b.dataset.armed; b.textContent = 'Clear scores'; }, 4000); }
+};
 
 // ---------- render ----------
 function updateScrub() {
@@ -857,7 +915,7 @@ $('bUndo').onclick = () => {
   if (wasAuto && !v.meta[S.which].auto) hint('Proposal removed. ' + $('hint').textContent);
   render();
 };
-$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null, auto: false, edited: false }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
+$('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null, auto: false, edited: false, start: null }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
 // TG: snap the freehand drawing to the border, or keep it as drawn. Flipping it re-does the last drawing if untouched.
 $('cDrawSnap').onchange = e => {
   S.drawSnap = e.target.checked; store.set('drawSnap', S.drawSnap);
@@ -943,7 +1001,8 @@ function applyProposal(v, w, p) {
   v.tr[w] = pts; S.revealed = false;
   const snap = { gate: p.gate, confidence: Number.isFinite(p.confidence) ? +p.confidence.toFixed(2) : null, auto: true, from: w === 'ed' ? 'es' : 'ed', method: p.source };
   S.lastSnap = snap;
-  Object.assign(v.meta[w], { proposal: pts.map(q => ({ ...q })), snap, auto: true, edited: false });
+  Object.assign(v.meta[w], { proposal: pts.map(q => ({ ...q })), snap, auto: true, edited: false,
+    start: { how: 'auto', gate: p.gate, conf: snap.confidence, pts: pts.map(q => ({ ...q })) } });
 }
 // TG SAX size prior for the snap: the equivalent radius of this view's finished trace at phase `ph`
 // (null if there isn't one). Keeps the small ES loop from collapsing onto the papillary muscles.
@@ -1078,4 +1137,4 @@ document.addEventListener('touchend', e => {
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 loadHint();
-render(); renderLog();
+render(); renderLog(); renderAcc();

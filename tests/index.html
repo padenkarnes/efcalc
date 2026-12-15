@@ -3,7 +3,7 @@
 <style>body{font:15px/1.5 system-ui;background:#0b0f12;color:#e6ecef;padding:16px}.ok{color:#3fd68a}.bad{color:#ff7a6b}td{padding:3px 10px;border-bottom:1px solid #24313a}</style>
 </head><body><h1>EF Calc math tests</h1><p id="sum">Running…</p><table id="t"></table>
 <h2>Live test loops (film these with the phone)</h2>
-<ul><li><a href="tee_tap/" style="color:#8cc8ff">TEE snap test</a>: open your own ME clips, tap hinge-hinge-apex, record how well the snap did</li><li><a href="me_live_loop.html" style="color:#8cc8ff">ME 4C / ME 2C loop</a>: known biplane EF</li>
+<ul><li><a href="me_live_loop.html" style="color:#8cc8ff">ME 4C / ME 2C loop</a>: known biplane EF</li>
 <li><a href="tg_live_loop.html" style="color:#8cc8ff">TG mid SAX loop</a>: known FAC</li></ul>
 <script type="module">
 import * as G from '../js/geometry.js';
@@ -140,6 +140,45 @@ for (const v of ['me4c', 'tg']) {
   const f = await mp4FrameTimes(file);
   rows.push({ name: 'MP4 frame times (display order, edit list)', got: f ? f.map(x => Math.round(x.t * 3000)).join(' ') : 'none', want: '0 100 200 300', ok: !!f && f.map(x => Math.round(x.t * 3000)).join(' ') === '0 100 200 300' && Math.abs(f[0].d - 1 / 30) < 1e-9 });
   rows.push({ name: 'MP4 frame times: not an MP4 gives none (importer falls back)', got: String(await mp4FrameTimes(new Blob(['not a video at all']))), want: 'null', ok: await mp4FrameTimes(new Blob(['not a video at all'])) === null });
+}
+
+// Accuracy scores (accuracy.js): starting outline vs final dots, failed snaps, no double counting.
+{
+  const A = await import('../js/accuracy.js');
+  const ed = demoTrace('me4c', 'ed'), es = demoTrace('me4c', 'es'), W = 400, H = 400;
+  const shift = (pts, idx, d) => pts.map((p, i) => idx.includes(i) ? { x: p.x + d, y: p.y } : { ...p });
+  const mk = (mEd, mEs, fEd, fEs, extra = {}) => ({ img: { w: W, h: H }, ed: 3, es: 20, tr: { ed: fEd, es: fEs }, meta: { ed: mEd, es: mEs }, autoPick: { ed: 1, es: 20 }, ...extra });
+  const st = (pts, gate = 'green') => ({ start: { how: 'tap', gate, conf: 0.7, pts }, tries: [{ how: 'tap', gate, conf: 0.7 }], drags: 0 });
+  const none = A.moveStats(ed, ed.map(p => ({ ...p })), W, H);
+  rows.push({ name: 'Accuracy: no dots moved → 0 moved, 0% mean and max', got: `${none.moved}, ${none.meanPct}, ${none.maxPct}`, want: '0, 0, 0', ok: none.moved === 0 && none.meanPct === 0 && none.maxPct === 0 });
+  const some = A.moveStats(ed, shift(ed, [0, 1], 20), W, H);   // 2 dots 20 px on a 400 px image
+  rows.push({ name: 'Accuracy: 2 dots moved 20 px of 400 → mean (2×5%)/n, max 5%', got: `${some.moved}, ${some.meanPct}, ${some.maxPct}`, want: `2, ${(2 * 5 / ed.length).toFixed(2)}, 5`, ok: some.moved === 2 && Math.abs(some.meanPct - 10 / ed.length) < 0.01 && some.maxPct === 5 });
+  rows.push({ name: 'Accuracy: dot count changed → no move stats (null)', got: String(A.moveStats(ed, ed.slice(1), W, H)), want: 'null', ok: A.moveStats(ed, ed.slice(1), W, H) === null });
+  // Unchanged start == final: EF identical; edited ES: EF differs, final EF is what the final dots give.
+  const b0 = A.scoreBeat({ runId: 'r', viewId: 'me4c', kind: 'long', day: 'x', v: mk(st(ed), st(es), ed, es) });
+  rows.push({ name: 'Accuracy: unedited outlines → EF start equals final', got: `${b0.ef.start} / ${b0.ef.final}`, want: 'equal', ok: b0.ef.start === b0.ef.final && b0.ef.kind === 'EF' });
+  const b1 = A.scoreBeat({ runId: 'r', viewId: 'me4c', kind: 'long', day: 'x', v: mk(st(ed), st(es), ed, shift(es, [3, 4, 5, 6], 15)) });
+  rows.push({ name: 'Accuracy: ES dots moved → EF start differs from final; ED unchanged', got: `${b1.ef.start} vs ${b1.ef.final}, ED moved ${b1.ed.moved}`, want: 'start ≠ final, ED moved 0', ok: b1.ef.start !== b1.ef.final && b1.ed.moved === 0 && b1.es.moved === 4 });
+  // Red gate on TG-style tap: no outline was shown, the attempt is still kept and counted.
+  const red = { start: { how: 'tap', gate: 'red', conf: 0.3, pts: null }, tries: [{ how: 'tap', gate: 'red', conf: 0.3 }], drags: 0 };
+  const b2 = A.scoreBeat({ runId: 'r', viewId: 'me4c', kind: 'long', day: 'x', v: mk(red, st(es), ed, es) });
+  const s2 = A.summarize(A.addBeat(A.emptyData(), b2));
+  rows.push({ name: 'Accuracy: red-gate snap is kept and counted as rejected', got: `${b2.ed.gate}, moved ${b2.ed.moved}, ${s2.lines[0]}`, want: 'red, moved null, "snap rejected 1 of 2"', ok: b2.ed.gate === 'red' && b2.ed.moved === null && b2.ed.start === null && b2.ef.start === null && /snap rejected 1 of 2/.test(s2.lines[0]) });
+  // Missing starting outline (plain manual tracing).
+  const b3 = A.scoreBeat({ runId: 'r', viewId: 'me4c', kind: 'long', day: 'x', v: mk({ start: null, tries: [], drags: 2 }, { start: null, tries: [], drags: 0 }, ed, es) });
+  const s3 = A.summarize(A.addBeat(A.emptyData(), b3));
+  rows.push({ name: 'Accuracy: manual trace (no starting outline) scores without error', got: `${b3.ed.how}, ef.start ${b3.ef.start}, ${s3.lines[0]}`, want: 'manual, null, "no starting outline"', ok: b3.ed.how === 'manual' && b3.ef.start === null && b3.ed.drags === 2 && /no starting outline/.test(s3.lines[0]) });
+  // No double counting: same clip/view/frames saved twice (or after an edit) stays one beat; another beat adds one.
+  let d = A.addBeat(A.emptyData(), b0); d = A.addBeat(d, b0); d = A.addBeat(d, b1);
+  const other = A.scoreBeat({ runId: 'r', viewId: 'me4c', kind: 'long', day: 'x', v: mk(st(ed), st(es), ed, es, { ed: 4 }) });
+  rows.push({ name: 'Accuracy: saving the same beat twice counts once; a different beat adds one', got: `${d.beats.length} then ${A.addBeat(d, other).beats.length}`, want: '1 then 2', ok: d.beats.length === 1 && A.addBeat(d, other).beats.length === 2 });
+  rows.push({ name: 'Accuracy: log capped (oldest dropped)', got: A.addBeat(A.addBeat(A.emptyData(), b0, 1), other, 1).beats.length, want: 1, ok: A.addBeat(A.addBeat(A.emptyData(), b0, 1), other, 1).beats.length === 1 });
+  // Auto ED/ES frames: original pick vs frames used; refusals counted by reason code.
+  rows.push({ name: 'Accuracy: auto ED pick 1 vs used 3 recorded; ES 20 vs 20', got: `${JSON.stringify(b0.frames.ed)} ${JSON.stringify(b0.frames.es)}`, want: 'ED {1,3}, ES {20,20}', ok: b0.frames.ed.auto === 1 && b0.frames.ed.used === 3 && b0.frames.es.used === 20 });
+  let ad = A.addAutoTry(A.emptyData(), 'tg', ''); ad = A.addAutoTry(ad, 'tg', A.reasonCode("the loop doesn't repeat like a heartbeat"));
+  rows.push({ name: 'Accuracy: auto ED/ES refusal counted with its reason', got: JSON.stringify(ad.auto.tg), want: '2 tried, 1 refused (no-repeat)', ok: ad.auto.tg.tried === 2 && ad.auto.tg.refused === 1 && ad.auto.tg.reasons['no-repeat'] === 1 });
+  const ex = JSON.stringify(A.buildExport(d, 'efcalc-test'));
+  rows.push({ name: 'Accuracy: export has no key/ids and the empty summary says no data', got: `${/"key"|runId|caseId/.test(ex) ? 'has ids' : 'clean'}, empty=${A.summarize(A.emptyData()).empty}`, want: 'clean, empty=true', ok: !/"key"|runId|caseId/.test(ex) && A.summarize(A.emptyData()).empty });
 }
 
 const t = document.getElementById('t');
