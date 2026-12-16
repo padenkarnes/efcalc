@@ -203,10 +203,7 @@ function loupeWanted(d) {
 let loupeSide = 0;   // 1 = right, -1 = left, 0 = choose on the next press
 function drawLoupe(p, s, cssW) {
   const R = 60, M = 3, fx = p.x * s + Z.tx, cy = R + 8;
-  // Sit on the side away from the finger; only swap when the finger gets close to the loupe (no flicker at the midline).
-  if (loupeSide === 0) loupeSide = fx < cssW / 2 ? 1 : -1;
-  else if (loupeSide === 1 && fx > cssW - 2 * R - 24) loupeSide = -1;
-  else if (loupeSide === -1 && fx < 2 * R + 24) loupeSide = 1;
+  loupeSide = G.nextLoupeSide(loupeSide, fx, cssW, R);
   const cx = loupeSide === 1 ? cssW - R - 8 : R + 8;
   ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, Math.PI * 2); ctx.clip();
   ctx.fillStyle = '#000'; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);

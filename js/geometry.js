@@ -131,6 +131,17 @@ export function efCategory(ef, sex) {
   return sex === 'male' || sex === 'female' ? label : label + ' (male cutoffs; set sex for exact bands)';
 }
 
+// Magnifier side (1 = right, -1 = left, 0 = new press: choose). Sits away from the finger and swaps only when the
+// finger is close to the loupe AND at least 20 px past the middle. Without the second rule, images under
+// 4R + 48 px wide have overlapping "close" zones and the loupe swaps on every redraw (flutter).
+export function nextLoupeSide(side, fx, width, R) {
+  const past = fx - width / 2;
+  if (side === 0) return past < 0 ? 1 : -1;
+  if (side === 1 && fx > width - 2 * R - 24 && past > 20) return -1;
+  if (side === -1 && fx < 2 * R + 24 && past < -20) return 1;
+  return side;
+}
+
 export function meanSd(xs) {
   const v = xs.filter(Number.isFinite);
   if (!v.length) return { n: 0, mean: NaN, sd: NaN };

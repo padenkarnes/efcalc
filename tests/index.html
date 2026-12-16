@@ -181,6 +181,18 @@ for (const v of ['me4c', 'tg']) {
   rows.push({ name: 'Accuracy: export has no key/ids and the empty summary says no data', got: `${/"key"|runId|caseId/.test(ex) ? 'has ids' : 'clean'}, empty=${A.summarize(A.emptyData()).empty}`, want: 'clean, empty=true', ok: !/"key"|runId|caseId/.test(ex) && A.summarize(A.emptyData()).empty });
 }
 
+// Magnifier: one side swap per crossing at any image width, and none when the finger holds still (±1.5 px).
+for (const W of [160, 200, 280, 366]) {
+  let side = G.nextLoupeSide(0, 20, W, 60), swaps = 0;
+  const go = x => { const n = G.nextLoupeSide(side, x, W, 60); if (n !== side) swaps++; side = n; };
+  for (let x = 20; x <= W - 20; x += 2) go(x);
+  for (let x = W - 20; x >= 20; x -= 2) go(x);
+  check(`Magnifier: ${W} px image, across and back = 2 swaps`, swaps, 2, 0);
+  let worst = 0;
+  for (let c = 20; c <= W - 20; c += 2) { go(c); swaps = 0; for (let i = 0; i < 40; i++) go(c + (i % 2 ? 1.5 : -1.5)); worst = Math.max(worst, swaps); }
+  check(`Magnifier: ${W} px image, still finger swaps at most once`, Math.max(worst, 1), 1, 0);
+}
+
 const t = document.getElementById('t');
 t.innerHTML = '<tr><th>Test</th><th>Got</th><th>Expected</th><th></th></tr>' + rows.map(r =>
   `<tr><td>${r.name}</td><td>${typeof r.got === 'number' ? r.got.toFixed(4) : r.got}</td><td>${typeof r.want === 'number' ? r.want.toFixed(4) + (r.tol !== undefined ? ' ± ' + r.tol : '') : r.want}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'PASS' : 'FAIL'}</td></tr>`).join('');
