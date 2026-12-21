@@ -16,6 +16,8 @@ import { proposeOther, traceSeed } from '../js/propose.js';
 import { mp4FrameTimes } from '../js/mp4times.js';
 
 const rows = [];
+// ?part=app runs only the simulated-finger page tests, ?part=calc everything else (open both side by side to save time). No part = all.
+const PART = new URLSearchParams(location.search).get("part"), CALC = PART !== "app", APP = PART !== "calc";
 const check = (name, got, want, tol) => rows.push({ name, got, want, ok: Math.abs(got - want) <= tol, tol });
 
 // Half prolate ellipsoid, semi-axes a (4C), b (2C), length L: V = 2/3 pi a b L.
@@ -60,7 +62,7 @@ check('Identity warp preserves pixels', id[10 * 49 + 10], img[10 * 50 + 10], 0);
 
 // Automatic ED/ES (no trace, no box) on the Demo clips: truth ED frames 0/60, ES frames 24/84.
 const near = (i, arr) => i === null ? Infinity : Math.min(...arr.map(a => Math.abs(a - i)));
-for (const v of ['me4c', 'me2c', 'tg']) {
+if (CALC) for (const v of ['me4c', 'me2c', 'tg']) {
   const d = makeDemo(v), r = autoEdEs(d.frames, d.w, d.h, v, { fps: 60 });
   rows.push({ name: `Auto ED/ES ${v} demo: ED within ±1 frame`, got: r.ok ? `frame ${r.ed}` : 'declined: ' + r.reason, want: '0 or 60', ok: r.ok && near(r.ed, [0, 60]) <= 1 });
   rows.push({ name: `Auto ED/ES ${v} demo: ES within ±1 frame`, got: r.ok ? `frame ${r.es}` : 'declined', want: '24 or 84', ok: r.ok && near(r.es, [24, 84]) <= 1 });
@@ -78,7 +80,7 @@ for (const v of ['me4c', 'me2c', 'tg']) {
 // Auto ED/ES on a "screen recording" of the Demo clip, like the user's real clips: every picture shown
 // twice, a frozen stall in diastole, a bright progress bar along the bottom that grows every frame and
 // resets once (the cine loop restarting), and a slow drift of the whole picture (2 px up/down, 0.4 Hz).
-for (const v of ['me4c', 'tg']) {
+if (CALC) for (const v of ['me4c', 'tg']) {
   const d = makeDemo(v), n = d.frames.length, w = d.w, h = d.h;
   const frames = d.frames.map((_, i) => {
     const src = d.frames[(i >= 95 && i <= 102) ? 94 : i - (i % 2)], g = new Uint8Array(w * h);
@@ -103,9 +105,139 @@ for (const v of ['me4c', 'tg']) {
   check('Drawing snapped to the border: area vs truth (%)', (G.shortAxisProfile(sn.points).area / truth - 1) * 100, 0, 3);
 }
 
+// ME freehand drawing (drawLong.js) on the Demo clips: one open line, hinge → apex → hinge.
+if (CALC) {
+  const D = await import('../js/drawLong.js'), S = await import('../js/snapLong.js');
+  const yes = (name, got, want, ok) => rows.push({ name, got, want, ok });
+  const areaOf = p => G.longAxisProfile(p).area;
+  // The exact border as a stroke of ~2 px steps: `wide` times too wide, optional wobble (px), only the part from f0 to f1.
+  const line = (v, w, { wide = 1, wob = 0, f0 = 0, f1 = 1, n = 220 } = {}) => { const q = DEMO[w], r = v === 'me4c' ? q.a : q.b;
+    return Array.from({ length: n + 1 }, (_, i) => { const f = f0 + (f1 - f0) * i / n, t = Math.PI * f, k = wide + wob * Math.sin(9 * t) / r; return { x: 180 + r * k * Math.cos(t), y: 70 + q.L * (1 + wob * Math.sin(9 * t) / q.L) * Math.sin(t) }; }); };
+  const seg = (...p) => p.slice(1).flatMap((b, i) => Array.from({ length: 40 }, (_, k) => ({ x: p[i].x + (b.x - p[i].x) * k / 39, y: p[i].y + (b.y - p[i].y) * k / 39 })));
+  const kind = st => { const r = D.readStroke(st, 360, 360); return r.kind + (r.why ? ' ' + r.why : ''); };
+  for (const v of ['me4c', 'me2c']) {
+    const d = makeDemo(v, { beats: 1 });
+    for (const [w, f] of [['ed', 0], ['es', 24]]) {
+      const g = d.frames[f], truth = areaOf(demoTrace(v, w)), st = line(v, w, { wide: 1.1, wob: 2 });
+      const off = D.drawingToLongTrace(g, d.w, d.h, st, { snap: false }), on = D.drawingToLongTrace(g, d.w, d.h, st), back = D.drawingToLongTrace(g, d.w, d.h, [...st].reverse());
+      check(`ME drawing ${v} ${w}, snap off: area as drawn (%)`, (areaOf(off.points) / (truth * 1.1) - 1) * 100, 0, 3);
+      check(`ME drawing ${v} ${w}, snap on: area vs truth (%)`, (areaOf(on.points) / truth - 1) * 100, 0, 5);
+      check(`ME drawing ${v} ${w}, drawn the other way round: same area (%)`, (areaOf(back.points) / areaOf(on.points) - 1) * 100, 0, 1);
+    }
+  }
+  const g = makeDemo('me4c', { beats: 1 }).frames[0], st = line('me4c', 'ed'), r = D.drawingToLongTrace(g, 360, 360, st), rb = D.drawingToLongTrace(g, 360, 360, [...st].reverse());
+  const at = (p, x, y) => Math.hypot(p.x - x, p.y - y) < 12;
+  const order = (p, x0, x1) => p.length === 15 && at(p[0], x0, 70) && at(p[7], 180, 270) && at(p[14], x1, 70);
+  yes('ME drawing: 15 dots, first hinge, apex in the middle, last hinge (both directions)', `${order(r.points, 250, 110)}, ${order(rb.points, 110, 250)}`, 'true, true', order(r.points, 250, 110) && order(rb.points, 110, 250));
+  yes('ME drawing: snap off is not scored as a snap; snap on is', `${off0()} / ${r.snapped} ${r.gate}`, 'false null / true green|amber', off0() === 'false null' && r.snapped && r.gate !== 'red');
+  function off0() { const o = D.drawingToLongTrace(g, 360, 360, st, { snap: false }); return `${o.snapped} ${o.gate}`; }
+  const flat = D.drawingToLongTrace(new Uint8Array(360 * 360).fill(90), 360, 360, st);
+  yes('ME drawing: no border in the picture → kept as drawn', `${flat.gate}, snapped ${flat.snapped}`, 'red, snapped false', flat.gate === 'red' && !flat.snapped && flat.points === flat.raw);
+  yes('ME drawing: very wobbly line (±8 px) still accepted', kind(line('me4c', 'ed', { wob: 8 })), 'draw', kind(line('me4c', 'ed', { wob: 8 })) === 'draw');
+  const wee = demoTrace('me4c', 'es', 200).map(p => ({ x: p.x * 0.55, y: p.y * 0.55 }));
+  yes('ME drawing: small LV (27% of the picture, as in real zoomed-out clips) accepted', kind(wee), 'draw', kind(wee) === 'draw');
+  yes('ME drawing: slim ES cavity (70 px wide, 180 long) accepted', kind(seg({ x: 150, y: 80 }, { x: 148, y: 200 }, { x: 180, y: 260 }, { x: 212, y: 200 }, { x: 210, y: 80 })), 'draw', kind(seg({ x: 150, y: 80 }, { x: 148, y: 200 }, { x: 180, y: 260 }, { x: 212, y: 200 }, { x: 210, y: 80 })) === 'draw');
+  const loop = [...st, ...seg(st[st.length - 1], st[0])], almost = loop.slice(0, -6);
+  yes('ME drawing: closed or nearly closed loop → asked to redraw', `${kind(loop)}, ${kind(almost)}`, 'redo closed ×2', kind(loop) === 'redo closed' && kind(almost) === 'redo closed');
+  yes('ME drawing: stopped halfway up the second wall → asked to redraw', kind(line('me4c', 'ed', { f1: 0.8 })), 'redo unfinished', kind(line('me4c', 'ed', { f1: 0.8 })) === 'redo unfinished');
+  // Everything below positions ONE dot, as before drawing existed.
+  const small = line('me4c', 'ed').map(p => ({ x: 180 + (p.x - 180) * 0.3, y: 70 + (p.y - 70) * 0.3 }));
+  const hunt = Array.from({ length: 90 }, (_, i) => ({ x: 110 + 18 * Math.cos(i / 8), y: 70 + 18 * Math.sin(i / 8) }));
+  for (const [name, s] of [['a tap', [{ x: 110, y: 70 }]], ['a tap with finger jitter', hunt.slice(0, 12).map((p, i) => ({ x: 110 + i % 2, y: 70 }))], ['a long straight slide', seg({ x: 300, y: 300 }, { x: 110, y: 70 })],
+    ['a slide past the spot and back', seg({ x: 110, y: 250 }, { x: 118, y: 60 }, { x: 110, y: 130 })], ['an L-shaped slide', seg({ x: 110, y: 70 }, { x: 110, y: 230 }, { x: 180, y: 240 })],
+    ['a gentle arc', Array.from({ length: 60 }, (_, i) => ({ x: 60 + 4 * i, y: 200 - 60 * Math.sin(Math.PI * i / 59) }))], ['circling to find the hinge', hunt], ['a short U', small], ['half a border (hinge to apex)', line('me4c', 'ed', { f1: 0.5 })]])
+    yes(`ME press-slide-lift still places one dot: ${name}`, kind(s), 'place', kind(s) === 'place');
+  // The tap snap must not depend on the drawing options.
+  const tap = S.snapLongAxis(g, 360, 360, { x: 110, y: 70 }, { x: 250, y: 70 }, { x: 180, y: 270 }), tap2 = S.snapLongAxis(g, 360, 360, { x: 110, y: 70 }, { x: 250, y: 70 }, { x: 180, y: 270 }, { drawBand: 9, drawPriorW: 9 });
+  yes('ME taps: snap ignores the drawing settings', JSON.stringify(tap.points) === JSON.stringify(tap2.points), 'true', JSON.stringify(tap.points) === JSON.stringify(tap2.points) && tap.gate !== 'red');
+}
+
+// ME one-swoop wall adjustment (sweepWalls in drawLong.js): a stroke along a wall redraws only that wall.
+if (CALC) {
+  const D = await import('../js/drawLong.js'), yes = (name, got, want, ok) => rows.push({ name, got, want, ok });
+  const truth = demoTrace('me4c', 'ed', 14), full = demoTrace('me4c', 'ed', 200), areaOf = p => G.longAxisProfile(p).area;
+  const same = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) < 1e-9, T = areaOf(truth);
+  // First wall (dots 1-6) drawn 25% too narrow; the stroke follows the true wall.
+  const bad = truth.map((p, i) => i > 0 && i < 7 ? { x: 180 + (p.x - 180) * 0.75, y: p.y } : p), st = full.slice(0, 101);
+  const r = D.sweepWalls(bad, st), rb = D.sweepWalls(bad, [...st].reverse());
+  check('ME sweep: wall 25% too narrow, one sweep → area vs truth (%)', (areaOf(r.points) / T - 1) * 100, 0, 1.5);
+  yes('ME sweep: hinges, apex and the other wall do not move', `${r.walls} wall, area was ${((areaOf(bad) / T - 1) * 100).toFixed(1)}%`, '1 wall, all fixed', r.walls === 1 && r.points.length === 15 && [0, 7, 8, 9, 10, 11, 12, 13, 14].every(i => same(r.points[i], bad[i])));
+  yes('ME sweep: apex → hinge gives the same wall', Math.max(...r.points.map((p, i) => Math.hypot(p.x - rb.points[i].x, p.y - rb.points[i].y))).toFixed(2), '< 1 px', r.points.every((p, i) => Math.hypot(p.x - rb.points[i].x, p.y - rb.points[i].y) < 1));
+  const mir = p => ({ x: 360 - p.x, y: p.y }), r2 = D.sweepWalls(bad.map(mir).reverse(), st.map(mir));
+  yes('ME sweep: works the same on the other wall', `${r2 && r2.walls}`, '1', !!r2 && r2.walls === 1 && [0, 1, 2, 3, 4, 5, 6, 7].every(i => same(r2.points[i], bad.map(mir).reverse()[i])) && Math.abs(areaOf(r2.points) / T - 1) < 0.015);
+  const over = [{ x: 252, y: 40 }, { x: 251, y: 50 }, { x: 250, y: 60 }, ...full.slice(0, 112)], ro = D.sweepWalls(bad, over);
+  check('ME sweep: running past the hinge and apex changes nothing extra, area (%)', ro && ro.walls === 1 ? (areaOf(ro.points) / T - 1) * 100 : NaN, 0, 1.5);
+  const part = D.sweepWalls(bad, full.slice(25, 75));
+  yes('ME sweep: middle of a wall only → dots near hinge and apex barely move', part ? part.points.map((p, i) => Math.hypot(p.x - bad[i].x, p.y - bad[i].y).toFixed(0)).slice(0, 8).join(' ') : 'none', 'mid dots move, 0 and 7 fixed', !!part && same(part.points[0], bad[0]) && same(part.points[7], bad[7]) && Math.hypot(part.points[3].x - bad[3].x, part.points[3].y - bad[3].y) > 8 && Math.hypot(part.points[3].x - truth[3].x, part.points[3].y - truth[3].y) < 4);
+  const both = D.sweepWalls(truth.map((p, i) => i % 7 ? { x: 180 + (p.x - 180) * 0.8, y: p.y } : p), full);
+  yes('ME sweep: one stroke round the apex redraws both walls', `${both && both.walls}, ${both ? ((areaOf(both.points) / T - 1) * 100).toFixed(1) : ''}%`, '2, within 1.5%', !!both && both.walls === 2 && Math.abs(areaOf(both.points) / T - 1) < 0.015);
+  // Ordinary drags must stay drags: every dot, and every line middle, pulled 10-60 px in 12 directions (slightly curved path).
+  let n = 0, wrong = [];
+  for (const phase of ['ed', 'es']) { const o = demoTrace('me4c', phase, 14), from = [...o, ...o.slice(1).map((p, i) => ({ x: (p.x + o[i].x) / 2, y: (p.y + o[i].y) / 2 }))];
+    from.forEach((p, i) => { for (const len of [10, 25, 40, 60]) for (let a = 0; a < 12; a++) { n++; const t = a * Math.PI / 6;
+      const path = Array.from({ length: 30 }, (_, k) => { const f = k / 29, b = 5 * Math.sin(Math.PI * f); return { x: p.x + len * f * Math.cos(t) - b * Math.sin(t), y: p.y + len * f * Math.sin(t) + b * Math.cos(t) }; });
+      if (D.sweepWalls(o, path)) wrong.push(`${phase} ${i} ${len}px ${a * 30}°`); } }); }
+  yes(`ME sweep: ${n} ordinary dot / line drags (up to 60 px, all directions) are never taken as a sweep`, wrong.length ? `${wrong.length}: ${wrong.slice(0, 4).join('; ')}` : 'none', 'none', !wrong.length);
+  yes('ME sweep: a tap, a zigzag and a stroke across the cavity are not sweeps', [[{ x: 250, y: 70 }], Array.from({ length: 60 }, (_, i) => ({ x: 235 + (i % 2 ? 25 : -25), y: 80 + 2 * i })), Array.from({ length: 40 }, (_, i) => ({ x: 110 + 3.5 * i, y: 100 + i }))].map(s => D.sweepWalls(truth, s) ? 'sweep' : 'no').join(), 'no,no,no',
+    [[{ x: 250, y: 70 }], Array.from({ length: 60 }, (_, i) => ({ x: 235 + (i % 2 ? 25 : -25), y: 80 + 2 * i })), Array.from({ length: 40 }, (_, i) => ({ x: 110 + 3.5 * i, y: 100 + i }))].every(s => !D.sweepWalls(truth, s)));
+}
+
+// The real page (in a hidden frame): simulated fingers on the Demo clip, ME taps and drawings, and TG drawing.
+if (APP) {
+  const fr = document.createElement('iframe'); fr.style.cssText = 'width:390px;height:844px;position:absolute;left:-2000px;top:0;border:0';
+  const yes = (name, got, want, ok) => rows.push({ name, got, want, ok }), sleep = ms => new Promise(r => setTimeout(r, ms));
+  fr.src = '../index.html'; document.body.append(fr); await new Promise(r => { fr.onload = r; });
+  const w = fr.contentWindow, $ = id => w.document.getElementById(id), errs = [], until = async f => { for (let i = 0; i < 300 && !f(); i++) await sleep(50); };
+  w.addEventListener('error', e => errs.push(e.message));
+  await until(() => w.EFCALC);
+  const S = w.EFCALC.S, keep = S.drawSnap, V = () => S.v[S.view];
+  const open = async view => { w.document.querySelector(`[data-v="${view}"]`).click(); $('bDemo').click(); await until(() => V().stage === 'quad'); $('bWhole').click(); await until(() => V().stage === 'ready' && V().ed !== null && $('busy').hidden); $('bTraceEd').click(); };
+  const finger = pts => { const c = $('cv'), b = c.getBoundingClientRect(), ev = (t, p) => c.dispatchEvent(new w.PointerEvent(t, { pointerId: 7, bubbles: true, clientX: b.left + p.x * b.width / 360, clientY: b.top + p.y * b.height / 360 }));
+    ev('pointerdown', pts[0]); pts.slice(1).forEach(p => ev('pointermove', p)); ev('pointerup', pts[pts.length - 1]); };
+  const snapTo = on => { if (S.drawSnap !== on) $('cDrawSnap').click(); }, lineOf = (v, ph) => demoTrace(v, ph, 200), n = () => V().tr[S.which].length;
+  const m = () => V().meta[S.which];
+  for (const v of ['me4c', 'me2c']) {
+    await open(v); snapTo(true);
+    finger(lineOf(v, 'ed'));
+    yes(`App ${v}: drawing gives 15 dots and a draw-snap starting outline`, `${n()} dots, ${m().start?.how}, tries ${m().tries.map(t => t.how)}`, '15 dots, draw-snap, tries draw', n() === 15 && m().start.how === 'draw-snap' && m().start.pts.length === 15 && m().tries.length === 1 && m().tries[0].how === 'draw');
+    const snapped = JSON.stringify(V().tr.ed); snapTo(false);
+    yes(`App ${v}: snap box off → same drawing kept as drawn, on → snapped again`, `${m().start.how}, gate ${m().start.gate}`, 'draw, gate null', m().start.how === 'draw' && m().start.gate === null && m().snap === null && JSON.stringify(V().tr.ed) !== snapped && (snapTo(true), JSON.stringify(V().tr.ed) === snapped));
+    $('bUndo').click(); const n1 = n(); $('bUndo').click();
+    yes(`App ${v}: Undo → as drawn, Undo → empty`, `${n1}, ${n()}`, '15, 0', n1 === 15 && n() === 0);
+    // taps: press-slide-lift for the first hinge, then two plain taps
+    const T = lineOf(v, 'ed'), A = T[0], B = T[200], X = T[100];
+    finger([{ x: 60, y: 200 }, { x: 90, y: 150 }, { x: 150, y: 100 }, { x: 170, y: 90 }, { x: 200, y: 80 }, { x: 230, y: 75 }, A]);
+    const one = n() === 1 && Math.hypot(V().tr.ed[0].x - A.x, V().tr.ed[0].y - A.y) < 1; finger([B]); const two = n(); finger([X]);
+    yes(`App ${v}: slide-to-place hinge, tap hinge, tap apex → tap outline, scored as a tap`, `${one}, ${two}, ${n()} dots, ${m().start?.how}`, 'true, 2, 15 dots, tap', one && two === 2 && n() === 15 && m().start.how === 'tap' && m().tries.at(-1).how === 'tap');
+    // one-swoop: sweep the first wall 12 px outside the border (starts on the hinge dot), then undo, then a normal dot drag
+    const b4 = V().tr.ed.map(p => ({ ...p })), out = T.slice(0, 101).map((p, i) => ({ x: p.x + 12 * Math.sin(Math.PI * i / 100), y: p.y })), eq = (a, b) => a.length === b.length && a.every((p, i) => Math.hypot(p.x - b[i].x, p.y - b[i].y) < 0.01), dr = m().drags;
+    finger(out); const sw = V().tr.ed.map(p => ({ ...p })), moved = sw.map((p, i) => Math.hypot(p.x - b4[i].x, p.y - b4[i].y) > 1 ? i : -1).filter(i => i >= 0);
+    $('bUndo').click(); const back = eq(V().tr.ed, b4);
+    finger(out.map(p => ({ x: p.x + 32, y: p.y }))); const offLine = n() === 15 && !eq(V().tr.ed, b4); $('bUndo').click();
+    yes(`App ${v}: sweep moves only that wall, Undo restores it; may start beside the line`, `moved ${moved}; undo ${back}; beside ${offLine}; edits +${m().drags - dr}`, 'only dots 1-6; true; true; +2', sw.length === 15 && moved.length >= 4 && moved.every(i => i > 0 && i < 7) && back && offLine && m().drags === dr + 2 && m().start.how === 'tap');
+    const p3 = b4[3]; finger([p3, { x: p3.x + 8, y: p3.y }, { x: p3.x + 20, y: p3.y + 4 }]);
+    yes(`App ${v}: dragging one dot still moves just that dot`, V().tr.ed.map((p, i) => Math.hypot(p.x - b4[i].x, p.y - b4[i].y) > 0.01 ? i : -1).filter(i => i >= 0).join(), '3', n() === 15 && V().tr.ed.every((p, i) => (Math.hypot(p.x - b4[i].x, p.y - b4[i].y) > 0.01) === (i === 3)));
+    const mid = { x: (b4[10].x + b4[11].x) / 2, y: (b4[10].y + b4[11].y) / 2 }; finger([mid, { x: mid.x - 10, y: mid.y }, { x: mid.x - 20, y: mid.y }]);
+    yes(`App ${v}: pulling the line still adds one dot`, n(), '16', n() === 16);
+    $('bClear').click(); finger([...lineOf(v, 'ed'), ...lineOf(v, 'ed').slice(0, 1)]);
+    const h1 = n(); yes(`App ${v}: closed loop leaves no dots and asks to redraw`, `${h1}: ${$('hint').textContent}`, '0: …draw again…', h1 === 0 && /Draw again/.test($('hint').textContent));
+    finger(lineOf(v, 'ed')); $('bDone').click(); await until(() => S.mode === 'trace' && S.which === 'es' && $('busy').hidden);
+    if (n()) $('bClear').click();
+    finger(lineOf(v, 'es').reverse());
+    yes(`App ${v}: after Done, ES can be drawn too (other direction)`, `${S.which}, ${n()} dots, ${m().start?.how}, auto ${m().auto}`, 'es, 15 dots, draw-snap, auto false', S.which === 'es' && n() === 15 && m().start.how === 'draw-snap' && !m().auto);
+    $('bDone').click();
+  }
+  const A = await import('../js/accuracy.js'), v4 = S.v.me4c, b = A.scoreBeat({ runId: 'r', viewId: 'me4c', kind: 'long', day: 'x', v: v4 });
+  yes('App: untouched drawn beat scores 0 dots moved, same EF start and final', `${b.ed.how}/${b.es.how}, moved ${b.ed.moved}/${b.es.moved}, EF ${b.ef.start} → ${b.ef.final}`, 'draw-snap/draw-snap, 0/0, equal', b.ed.how === 'draw-snap' && b.es.how === 'draw-snap' && b.ed.moved === 0 && b.es.moved === 0 && b.ef.start === b.ef.final);
+  await open('tg'); finger(demoTrace('tg', 'ed', 120));
+  yes('App tg: drawing still works', `${n()} dots, ${m().start?.how}`, '16-24 dots, draw-snap', n() >= 16 && n() <= 24 && m().start.how === 'draw-snap');
+  snapTo(keep); yes('App: no page errors during all of this', errs.join('; ') || 'none', 'none', !errs.length);
+  fr.remove();
+}
+
 // Auto-proposed outline for the other phase (propose.js): exact first trace on the Demo clip, tracked through
 // the beat (track.js), proposal on the true other frame (ED 0, ES 24). Size = TG area / ME single-plane volume.
-{
+if (CALC) {
   const size = (v, pts) => v === 'tg' ? G.shortAxisProfile(pts).area : G.singlePlaneVolume(G.longAxisProfile(pts));
   for (const v of ['me4c', 'me2c', 'tg']) {
     const d = makeDemo(v, { beats: 1 }), kind = v === 'tg' ? 'short' : 'long';
@@ -197,6 +329,6 @@ const t = document.getElementById('t');
 t.innerHTML = '<tr><th>Test</th><th>Got</th><th>Expected</th><th></th></tr>' + rows.map(r =>
   `<tr><td>${r.name}</td><td>${typeof r.got === 'number' ? r.got.toFixed(4) : r.got}</td><td>${typeof r.want === 'number' ? r.want.toFixed(4) + (r.tol !== undefined ? ' ± ' + r.tol : '') : r.want}</td><td class="${r.ok ? 'ok' : 'bad'}">${r.ok ? 'PASS' : 'FAIL'}</td></tr>`).join('');
 const fails = rows.filter(r => !r.ok).length;
-document.getElementById('sum').innerHTML = fails ? `<span class="bad">${fails} of ${rows.length} failed</span>` : `<span class="ok">All ${rows.length} passed</span>`;
+document.getElementById('sum').innerHTML = fails ? `<span class="bad">${fails} of ${rows.length} failed</span>` : `<span class="ok">All ${rows.length} passed${PART ? " (only the " + PART + " part)" : ""}</span>`;
 window.TEST_RESULT = { total: rows.length, fails, rows };
 </script></body></html>

@@ -24,6 +24,11 @@
 //
 // Gate: green = use as is; amber = use but check/drag; red = the snap is not trusted and
 // `points` is the plain initial outline (so the app can always use r.points).
+//
+// Drawn outline (opts.outline, used by drawLong.js): instead of the half-ellipse the rays start from a line
+// the user drew, given as (nPts-1)*raysPerSeg+1 points with the apex in the middle. The search is then a
+// narrow band around that line everywhere (apex included), staying on the line is preferred, and "initial"
+// is the drawing itself. Without opts.outline nothing below behaves differently.
 
 const DEF = {
   nPts: 15,           // output dots (hinge ... apex ... hinge); must be odd so the apex is the middle dot
@@ -44,6 +49,10 @@ const DEF = {
   inwardBias: 0.05,   // small preference for the inner of two similar candidates (per Ru of offset)
   longGap: 'interp',  // 'interp' (default) or 'initial': what to do with gaps longer than maxGapDots
   maxGapDots: 2,      // gaps longer than this many dot intervals are "long" (never gated green)
+  outline: null,      // drawn line to start from (see above); null = the half-ellipse through the three taps
+  drawBand: 0.25,     // outline only: search +- this fraction of the drawn cavity's mean half-width
+  drawBandMinPx: 4,   // outline only: ...but at least this many px
+  drawPriorW: 0.35,   // outline only: cost of sitting at the band edge (quadratic)
   rampRays: 3,        // longGap 'initial' only: ramp length (rays) from a found edge back to the initial line
 };
 
@@ -124,7 +133,9 @@ export function snapLongAxis(gray, w, h, hingeA, hingeB, apex, opts = {}) {
   const clampP = p => ({ x: Math.max(0, Math.min(w - 1, p.x)), y: Math.max(0, Math.min(h - 1, p.y)) });
   const ok = p => p && Number.isFinite(p.x) && Number.isFinite(p.y);
   const n = o.nPts;
-  const initial = (ok(hingeA) && ok(hingeB) && ok(apex)) ? initialOutlineLong(hingeA, hingeB, apex, n, o.fullness).map(clampP) : [];
+  const OL = o.outline;
+  if (OL && (OL.length !== (n - 1) * o.raysPerSeg + 1 || !OL.every(ok))) return { points: [], confidence: 0, gate: 'red', found: [], offsets: null, initial: [], debug: { why: 'bad outline', ms: 0 } };
+  const initial = OL ? OL.filter((_, j) => j % o.raysPerSeg === 0).map(clampP) : (ok(hingeA) && ok(hingeB) && ok(apex)) ? initialOutlineLong(hingeA, hingeB, apex, n, o.fullness).map(clampP) : [];
   const fail = (why, extra = {}) => ({ points: initial, confidence: 0, gate: 'red', found: initial.map(() => false), offsets: null, initial, debug: { why, ms: now() - t0, ...extra } });
   if (!gray || gray.length < w * h || !initial.length) return fail('bad input');
 
@@ -146,18 +157,24 @@ export function snapLongAxis(gray, w, h, hingeA, hingeB, apex, opts = {}) {
     nr.push({ x: -T.y / tl, y: T.x / tl });
     tA.push(Math.abs(th - Math.PI / 2) / (Math.PI / 2));     // 0 at the apex, 1 at the hinges
   }
+  if (OL) for (let j = 0; j < N; j++) {                        // drawn line: its own points and normals
+    P[j] = { x: OL[j].x, y: OL[j].y };
+    const a = OL[Math.max(0, j - 2)], b = OL[Math.min(N - 1, j + 2)], tl = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+    nr[j] = { x: -(b.y - a.y) / tl, y: (b.x - a.x) / tl };
+  }
   P[0] = { x: A.x, y: A.y }; P[N - 1] = { x: B.x, y: B.y }; P[jA] = { x: apex.x, y: apex.y };
   // orient normals outward: at the apex the outward normal points away from M (along wv)
   if (nr[jA].x * wv.x + nr[jA].y * wv.y < 0) for (const v of nr) { v.x = -v.x; v.y = -v.y; }
 
   // search bands
-  const apexPx = o.apexTol * Lw;
+  const drawPx = OL ? Math.max(o.drawBandMinPx, o.drawBand * polyArea(P) / (2 * Lw)) : 0;
+  const apexPx = OL ? drawPx : o.apexTol * Lw;
   const pa = { x: -wv.y / Lw, y: wv.x / Lw };                // unit perpendicular to the long axis
   const bandIn = new Float64Array(N), bandOut = new Float64Array(N);
   for (let j = 1; j < N - 1; j++) {
     const g = smoothstep(0, o.apexZone, tA[j]);
-    bandOut[j] = apexPx + g * (o.outFrac * Ru - apexPx);
-    let bi = apexPx + g * (o.inFrac * Ru - apexPx);
+    bandOut[j] = OL ? drawPx : apexPx + g * (o.outFrac * Ru - apexPx);
+    let bi = OL ? drawPx : apexPx + g * (o.inFrac * Ru - apexPx);
     // never search across the long axis
     const dAx = (P[j].x - M.x) * pa.x + (P[j].y - M.y) * pa.y, dn = nr[j].x * pa.x + nr[j].y * pa.y;
     if (Math.abs(dn) > 0.3 && Math.sign(dn) === Math.sign(dAx)) bi = Math.min(bi, 0.85 * Math.abs(dAx) / Math.abs(dn));
@@ -242,7 +259,7 @@ export function snapLongAxis(gray, w, h, hingeA, hingeB, apex, opts = {}) {
     if (!a || !b) return o.missCost;
     const r = (a.o - b.o) / jumpPx; return o.smoothW * r * r;
   };
-  const unary = c => c ? -c.q + o.inwardBias * (c.o / Ru) : 0;
+  const unary = c => c ? -c.q + o.inwardBias * (c.o / Ru) + (OL ? o.drawPriorW * (c.o / drawPx) ** 2 : 0) : 0;
   let prevStates = [HINGE], prevCost = [0];
   const back = [];
   for (let j = 1; j < N - 1; j++) {

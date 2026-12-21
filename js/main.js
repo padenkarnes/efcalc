@@ -7,6 +7,7 @@ import { makeDemo, demoTrace, DEMO_TRUTH } from './synth.js';
 import { snapShortAxis } from './snap.js';
 import { snapLongAxis } from './snapLong.js';
 import { drawingToTrace } from './drawSnap.js';
+import { drawingToLongTrace, readStroke, sweepWalls } from './drawLong.js';
 import { trackBeat } from './track.js';
 import { autoEdEs } from './autoEdEs.js';
 import { proposeOther, traceSeed } from './propose.js';
@@ -43,7 +44,7 @@ const S = {
   view: 'me4c', sex: store.get('sex', ''), v: { me4c: blank(), me2c: blank(), tg: blank() },
   mode: 'view', which: 'ed', drag: null, pointer: null, showMotion: false, calibPts: [], roi: null,
   estimate: '', revealed: false, playTimer: null, undo: [], noSnap: false, lastSnap: null,
-  drawSnap: store.get('drawSnap', true), lastDraw: null,   // TG freehand drawing: snap it to the border?; last stroke + result
+  drawSnap: store.get('drawSnap', true), lastDraw: null,   // freehand drawing: snap it to the border?; last stroke + result
 };
 const V = () => S.v[S.view];
 
@@ -134,6 +135,8 @@ function draw() {
     }
   }
   if (S.pointer && S.drag && (S.drag.kind === 'add' || S.drag.kind === 'calib')) dot(P(S.pointer), 6, 'rgba(63,214,138,.45)', '#3fd68a');   // pending dot under the finger
+  if (S.drag && S.drag.line && S.drag.moved) drawOpenStroke(S.drag.line, P);   // ME: maybe a drawing (hinge → apex → hinge)
+  if (S.drag && S.drag.path && (S.drag.sweep || S.drag.kind === 'sweep')) drawSweep(S.drag.path, P, !!S.drag.sweep);
   const drawing = S.drag && S.drag.kind === 'draw';      // TG freehand stroke: magnifier too (the finger hides the border)
   if (drawing) drawStroke(S.drag.stroke, P);
   if (S.pointer && (drawing || loupeWanted(S.drag))) drawLoupe(S.pointer, sk, cssW);
@@ -182,6 +185,27 @@ function drawStroke(st, P) {
   ctx.setLineDash([]); ctx.globalAlpha = 1;
 }
 
+// ME one-finger stroke in progress. Thin and faint while lifting would only place a dot; solid, with the dashed
+// annulus line, once lifting would turn it into an outline (the same readStroke rule decides on lift).
+function drawOpenStroke(st, P) {
+  const ready = readStroke(st, fit.w, fit.h).kind === 'draw';
+  ctx.strokeStyle = S.which === 'ed' ? '#4fb3ff' : '#ffb547'; ctx.lineWidth = ready ? 2.5 : 2; ctx.lineJoin = ctx.lineCap = 'round';
+  ctx.globalAlpha = ready ? 1 : 0.8;
+  ctx.beginPath(); st.forEach((p, i) => { const q = P(p); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }); ctx.stroke();
+  if (ready) {
+    const a = P(st[st.length - 1]), b = P(st[0]);
+    ctx.globalAlpha = 0.5; ctx.setLineDash([4, 4]); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// ME: a stroke along a wall. Solid green once lifting would redraw that wall; faint while lifting would do nothing.
+function drawSweep(st, P, ready) {
+  if (st.length < 2) return;
+  ctx.strokeStyle = '#3fd68a'; ctx.lineWidth = ready ? 3 : 2; ctx.lineJoin = ctx.lineCap = 'round'; ctx.globalAlpha = ready ? 1 : 0.6;
+  ctx.beginPath(); st.forEach((p, i) => { const q = P(p); i ? ctx.lineTo(q.x, q.y) : ctx.moveTo(q.x, q.y); }); ctx.stroke(); ctx.globalAlpha = 1;
+}
+
 function drawMotion(mm, s) {
   ctx.fillStyle = 'rgba(255,60,60,0.35)';
   let mx = 0; for (const x of mm.m) if (x > mx) mx = x;
@@ -196,6 +220,7 @@ function drawMotion(mm, s) {
 function loupeWanted(d) {
   if (!d) return false;
   if (d.kind === 'quad' || d.kind === 'pt') return true;
+  if (d.kind === 'sweep') return d.path.length > 1;          // ME: sweeping along a wall
   if (d.kind === 'add' || d.kind === 'calib') return true;   // press, slide as far as you like, lift to place
   return false;
 }
@@ -328,9 +353,12 @@ cv.addEventListener('pointerdown', e => {
         pts.splice(seg + 1, 0, clampImg(p));
         S.drag = { kind: 'pt', i: seg + 1, moved: true, snap }; S.revealed = false;
       } else if (long && pts.length >= 3) {
-        S.drag = Z.k > 1 ? { kind: 'pan', last: toCss(e) } : null;   // outline exists: off-line touches don't add dots
-      } else S.drag = { kind: 'add', start: p, moved: false, stroke: long ? null : [clampImg(p)] };   // TG: a tap, or the start of a drawing
+        S.drag = Z.k > 1 ? { kind: 'pan', last: toCss(e) } : { kind: 'sweep', path: [clampImg(p)], snap };   // outline exists: off-line touches add no dots, but may sweep a wall
+      } else S.drag = { kind: 'add', start: p, moved: false, stroke: long ? null : [clampImg(p)],   // TG: a tap, or the start of a drawing
+        line: long && !pts.length ? [clampImg(p)] : null };   // ME, no dots yet: tap / slide to place a dot, or a drawing (decided on lift, drawLong.js)
     }
+    // ME outline: a drag that runs along a wall redraws the wall instead (sweepWalls). base = the dots as this drag started.
+    if (long && S.drag && S.drag.kind === 'pt' && JSON.parse(snap).length >= 3) Object.assign(S.drag, { path: [clampImg(p)], base: JSON.stringify(pts) });
   } else if (S.mode === 'roi') {
     S.roi = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }; S.drag = { kind: 'roi' };
   } else if (S.mode === 'calib') {
@@ -356,21 +384,28 @@ cv.addEventListener('pointermove', e => {
     const c = toCss(e); Z.tx += c.x - S.drag.last.x; Z.ty += c.y - S.drag.last.y; S.drag.last = c; clampZoom();
   }
   else if (S.drag.kind === 'quad') v.quad[S.drag.i] = p;
-  else if (S.drag.kind === 'pt') { v.tr[S.which][S.drag.i] = p; S.drag.moved = true; S.revealed = false; }
+  else if (S.drag.kind === 'pt' || S.drag.kind === 'sweep') {
+    const d = S.drag, was = d.sweep;
+    if (d.path) { d.path.push(p); d.sweep = sweepWalls(JSON.parse(d.snap), d.path); }
+    if (d.sweep) { if (!was) v.tr[S.which] = JSON.parse(d.snap); }       // the grabbed dot goes back while this is a sweep
+    else if (d.kind === 'pt') { if (was) v.tr[S.which] = JSON.parse(d.base); v.tr[S.which][d.i] = p; }
+    if (d.kind === 'pt') { d.moved = true; S.revealed = false; }
+  }
   else if (S.drag.kind === 'draw') S.drag.stroke.push(p);
   else if (S.drag.kind === 'add' || S.drag.kind === 'calib') {
     if (Math.hypot(p.x - S.drag.start.x, p.y - S.drag.start.y) * fit.s * Z.k > 8) S.drag.moved = true;
     if (S.drag.stroke) { S.drag.stroke.push(p); if (S.drag.moved) S.drag.kind = 'draw'; }   // TG: one finger moving = drawing
+    if (S.drag.line) S.drag.line.push(p);
   }
   else if (S.drag.kind === 'roi') { S.roi.x1 = p.x; S.roi.y1 = p.y; }
   draw();
 });
-// TG SAX freehand drawing → 16–24 editable dots, snapped onto the border near the drawing (drawSnap.js) unless
-// the user turned that off. Undo right after a snap goes back to the drawing as drawn. redo = re-run the same
+// Freehand drawing → editable dots, snapped onto the border near the drawing unless the user turned that off:
+// TG SAX a loop → 16–24 dots (drawSnap.js); ME an open line, hinge → apex → hinge → 15 dots (drawLong.js). Undo right after a snap goes back to the drawing as drawn. redo = re-run the same
 // stroke after the snap switch changed (replaces the trace without new undo steps).
 function commitDrawing(v, stroke, redo) {
   const ph = S.which.toUpperCase(), im = currentImage();
-  const r = im && drawingToTrace(im.g, im.w, im.h, stroke, { snap: S.drawSnap });
+  const r = im && (VIEWS[S.view].kind === 'long' ? drawingToLongTrace : drawingToTrace)(im.g, im.w, im.h, stroke, { snap: S.drawSnap });
   if (!r) { hint(`${ph}: stroke too short. Draw all the way around with one finger.`); return render(); }
   const raw = r.raw.map(clampImg), pts = r.points.map(clampImg);
   if (!redo) {
@@ -398,8 +433,22 @@ function endPointer(e, cancelled) {
   const v = V(), d = S.drag, lift = S.pointer || clampImg(toImg(e));   // dot lands where the finger lifts
   S.drag = null; S.pointer = null;
   if (!d || cancelled) return draw();
+  if (d.sweep) {                                       // ME: that wall now follows the stroke, exactly as drawn
+    S.undo.push(d.snap); v.tr[S.which] = d.sweep.points.map(clampImg); v.meta[S.which].drags++; S.revealed = false;
+    hint(`${S.which.toUpperCase()}: ${d.sweep.walls > 1 ? 'both walls' : 'wall'} redrawn as you drew. Sweep again or drag dots, then Done.`);
+    return render();
+  }
   if (d.kind === 'pt' && d.moved) { S.undo.push(d.snap); v.meta[S.which].drags++; updateTraceHint(); }
   if (d.kind === 'draw') return commitDrawing(v, d.stroke, false);
+  if (d.line && d.moved) {                             // ME: was that slide a drawing? If not, it places a dot as always
+    const s = readStroke(d.line, fit.w, fit.h), ph = S.which.toUpperCase();
+    if (s.kind === 'draw') return commitDrawing(v, d.line, false);
+    if (s.kind === 'redo') {
+      hint(s.why === 'closed' ? `${ph}: the line's ends met. Draw again and stop at the second hinge; leave the valve open.`
+        : `${ph}: the line stopped before the second hinge. Draw again: hinge, apex, other hinge.`);
+      return render();
+    }
+  }
   // A placing press that slid is still a placement (press, slide, lift). In TG a slide becomes a drawing instead (above).
   if (d.kind === 'add') {
     const pts = v.tr[S.which];
@@ -437,9 +486,9 @@ function endPointer(e, cancelled) {
         v.meta[S.which].tries.push({ how: 'tap', gate: r.gate, conf: r.confidence });
         v.meta[S.which].start = { how: 'tap', gate: r.gate, conf: r.confidence, pts: v.tr[S.which].map(p => ({ ...p })) };
       }
-      hint(r.gate === 'green' ? `${ph}: snapped to the border. Drag any dot that is off, then Done.`
-        : r.gate === 'amber' ? `${ph}: snapped, but some wall was faint. Check every dot, then Done.`
-        : `${ph}: couldn't find the border. Drag the dots onto it, then Done.`);
+      hint(r.gate === 'green' ? `${ph}: snapped to the border. If a wall is off, sweep along it or drag its dots. Then Done.`
+        : r.gate === 'amber' ? `${ph}: snapped, some wall faint. Check it: sweep along a wall or drag dots. Then Done.`
+        : `${ph}: couldn't find the border. Sweep along each wall or drag the dots, then Done.`);
     } else updateTraceHint();
   }
   if (d.kind === 'calib' && S.calibPts.length < 2) {
@@ -546,10 +595,10 @@ function stopTraceClock() {
 function updateTraceHint() {
   const v = V(), n = v.tr[S.which].length, ph = S.which.toUpperCase();
   if (VIEWS[S.view].kind === 'long') {
-    hint(n === 0 ? `${ph} · step 1 of 3: tap one mitral annulus hinge point.`
+    hint(n === 0 ? `${ph}: tap one mitral hinge (step 1 of 3), or draw the border in one line: hinge, apex, hinge.`
       : n === 1 ? `${ph} · step 2 of 3: tap the other hinge point, across the annulus.`
       : n === 2 ? `${ph} · step 3 of 3: tap the endocardium at the apex.`
-      : `${ph}: drag dots or the line onto the endocardium. Pinch to zoom. Then Done.`);
+      : `${ph}: drag dots, or sweep along a wall to redraw it. Pinch to zoom. Then Done.`);
   } else {
     hint(n === 0 && !S.noSnap ? `${ph}: tap the cavity centre for an outline, or draw the border.`
       : n === 0 ? `${ph}: draw the border with one finger (or tap dots), papillaries inside.`
@@ -774,7 +823,7 @@ function render() {
       ? (!done(S.which === 'ed' ? 'es' : 'ed') ? `Done → trace ${S.which === 'ed' ? 'ES' : 'ED'}` : 'Done')
       : 'Done';
     $('traceLbl').hidden = S.mode !== 'trace';
-    $('drawSnapRow').hidden = S.mode !== 'trace' || VIEWS[S.view].kind !== 'short';
+    $('drawSnapRow').hidden = S.mode !== 'trace';
     $('cDrawSnap').checked = S.drawSnap;
     if (S.mode === 'trace') {
       const sn = v.meta[S.which].snap, gl = { green: 'border found', amber: 'check every dot', red: 'not found, trace by hand' };
@@ -913,7 +962,7 @@ $('bUndo').onclick = () => {
   render();
 };
 $('bClear').onclick = () => { S.undo.push(JSON.stringify(V().tr[S.which])); V().tr[S.which] = []; Object.assign(V().meta[S.which], { proposal: null, snap: null, auto: false, edited: false, start: null }); S.revealed = false; S.noSnap = false; updateTraceHint(); render(); };
-// TG: snap the freehand drawing to the border, or keep it as drawn. Flipping it re-does the last drawing if untouched.
+// Snap the freehand drawing to the border, or keep it as drawn. Flipping it re-does the last drawing if untouched.
 $('cDrawSnap').onchange = e => {
   S.drawSnap = e.target.checked; store.set('drawSnap', S.drawSnap);
   const v = V(), ld = S.lastDraw;
